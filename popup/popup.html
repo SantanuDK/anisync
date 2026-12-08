@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AniSync</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="app-container">
+    <!-- Header -->
+    <header class="header">
+      <div class="logo-area">
+        <img class="logo-icon" src="../icons/icon48.png" alt="AniSync">
+        <span class="logo-text">AniSync</span>
+      </div>
+      <div class="header-actions">
+        <div id="status-pill" class="status-pill offline">
+          <span class="dot"></span>
+          <span id="status-text">Disconnected</span>
+        </div>
+        <button id="btn-mylist" class="btn-icon btn-gear hidden" type="button" title="My List" aria-label="My List">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M3 5.5A1.5 1.5 0 1 1 6 5.5 1.5 1.5 0 0 1 3 5.5zM8 4.5h13v2H8zM3 12a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0zm5-1h13v2H8zm-5 7.5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0zM8 17.5h13v2H8z"/>
+          </svg>
+        </button>
+        <button id="btn-settings" class="btn-icon btn-gear" type="button" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
+            <path fill="currentColor" d="M19.14 12.94c.04-.31.06-.62.06-.94s-.02-.63-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.62l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.47.41l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.48.48 0 0 0-.59.22L2.71 8.86a.47.47 0 0 0 .12.62l2.03 1.58c-.05.31-.08.64-.08.94s.02.63.07.94l-2.03 1.58a.49.49 0 0 0-.12.62l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.47.47 0 0 0-.12-.62l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Sites that synced from another computer but still need access here -->
+    <div id="site-access-banner" class="card warn-card main-only hidden">
+      <div class="setting-desc"><span id="site-access-count">0</span> of your sites need access on this browser.</div>
+      <button id="btn-grant-all" class="btn btn-secondary btn-sm">Grant access</button>
+    </div>
+
+    <!-- Current Site -->
+    <section id="site-section" class="section main-only hidden">
+      <div class="section-title">THIS SITE</div>
+      <div class="card site-card">
+        <div class="site-row">
+          <div class="site-info">
+            <div id="site-host" class="site-host">--</div>
+            <div id="site-state" class="setting-desc">--</div>
+          </div>
+          <button id="btn-site-toggle" class="btn btn-secondary btn-sm hidden">Enable</button>
+        </div>
+        <div id="site-hint" class="setting-desc site-hint hidden">Tip: start the video first, so AniSync can also get access to the video player.</div>
+      </div>
+    </section>
+
+    <!-- Logged Out View -->
+    <div id="view-logged-out" class="view main-only hidden">
+      <div class="hero-card">
+        <div class="hero-icon">📺</div>
+        <h2>Auto-Sync Your Anime &amp; Manga</h2>
+        <p>Log in with your MyAnimeList account once. AniSync automatically tracks the episodes you watch and the chapters you read.</p>
+        <button id="btn-login" class="btn btn-primary">
+          <svg class="mal-icon" viewBox="0 0 24 24" width="18" height="18">
+            <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15h-2v-6h2v6zm4 0h-2v-6h2v6zm-2-8c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/>
+          </svg>
+          Log in with MyAnimeList
+        </button>
+        <div id="auth-error" class="error-msg hidden"></div>
+      </div>
+    </div>
+
+    <!-- Logged In View -->
+    <div id="view-logged-in" class="view main-only hidden">
+      <!-- User Profile Card -->
+      <div class="user-card">
+        <img id="user-avatar" class="user-avatar" src="" alt="Avatar">
+        <div class="user-info">
+          <div id="user-name" class="user-name">Loading...</div>
+          <div class="user-status-text">Connected to MyAnimeList</div>
+        </div>
+        <button id="btn-logout" class="btn-icon" title="Log Out">
+          <svg viewBox="0 0 24 24" width="16" height="16">
+            <path fill="currentColor" d="M16 17v-3H9v-4h7V7l5 5-5 5M14 2a2 2 0 0 1 2 2v2h-2V4H4v16h10v-2h2v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10Z"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Live Playback Status Card -->
+      <section class="section">
+        <div class="section-title">CURRENT SESSION</div>
+        <div id="live-playback-card" class="card live-card">
+          <div id="no-playback" class="empty-state">
+            <span class="empty-icon">📺</span>
+            <div class="empty-title">Nothing playing or being read</div>
+            <span class="subtext">Play an episode or open a manga chapter on a supported site to start auto-tracking!</span>
+          </div>
+
+          <div id="active-playback" class="hidden">
+            <div class="playback-header">
+              <span id="playback-title" class="playback-title">--</span>
+              <span id="playback-ep" class="badge">EP --</span>
+            </div>
+            <div class="match-line">
+              <span id="match-text" class="setting-desc">--</span>
+              <button id="btn-fix-match" class="link-btn" type="button">Wrong match?</button>
+            </div>
+            <p id="short-version-note" class="short-version-note hidden"></p>
+            <form id="match-form" class="match-form hidden">
+              <input id="match-input" type="text" placeholder="MyAnimeList link or ID" autocomplete="off" spellcheck="false">
+              <button id="btn-save-match" class="btn btn-secondary btn-sm" type="submit">Save</button>
+            </form>
+            <div id="match-error" class="error-msg hidden"></div>
+            <div class="progress-container">
+              <div class="progress-bar-bg">
+                <div id="progress-bar-fill" class="progress-bar-fill" style="width: 0%"></div>
+              </div>
+              <div class="progress-label">
+                <span id="playback-site" class="site-label">Streaming Site</span>
+                <span id="playback-percentage">0%</span>
+              </div>
+            </div>
+            <div class="session-actions">
+              <button id="btn-force-sync" class="btn btn-secondary btn-sm">Force Sync Now</button>
+              <div id="list-status-wrap" class="list-status-wrap hidden">
+                <button id="btn-list-status" class="list-status-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Your status on MyAnimeList">
+                  <span id="list-status-text">…</span>
+                  <span class="list-status-caret" aria-hidden="true"></span>
+                </button>
+                <div id="list-status-menu" class="list-status-menu hidden" role="menu"></div>
+              </div>
+            </div>
+            <div id="list-toast" class="list-toast hidden">
+              <span id="list-toast-text"></span>
+              <button id="btn-list-undo" class="link-btn hidden" type="button">Undo</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Recent Syncs -->
+      <section class="section">
+        <div class="section-title">RECENTLY SYNCED</div>
+        <div id="recent-list" class="recent-list">
+          <div class="empty-state-sm">Nothing synced yet.</div>
+        </div>
+      </section>
+    </div>
+
+    <!-- My List (list icon in the header): your MyAnimeList list, by status -->
+    <div id="view-mylist" class="view mylist-view">
+      <div class="settings-header">
+        <button id="btn-mylist-back" class="btn-icon btn-back" type="button" title="Back" aria-label="Back">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
+          </svg>
+        </button>
+        <span class="settings-heading">My List</span>
+        <div class="ml-kind" role="group" aria-label="Anime or manga">
+          <button class="ml-kind-btn active" type="button" data-kind="anime">Anime</button>
+          <button class="ml-kind-btn" type="button" data-kind="manga">Manga</button>
+        </div>
+      </div>
+      <div class="list-status-wrap ml-filter">
+        <button id="ml-status" class="ml-status-select" type="button" aria-haspopup="menu" aria-expanded="false" title="Show status">
+          <span id="ml-status-text">Watching</span>
+          <span class="list-status-caret" aria-hidden="true"></span>
+        </button>
+        <div id="ml-status-menu" class="list-status-menu hidden" role="menu"></div>
+      </div>
+      <div id="mylist-toast" class="list-toast hidden">
+        <span id="mylist-toast-text"></span>
+      </div>
+      <div id="ml-items" class="ml-items"></div>
+      <button id="ml-more" class="btn btn-secondary btn-sm ml-more hidden" type="button">Load more</button>
+    </div>
+
+    <!-- Settings (gear icon in the header) -->
+    <div id="view-settings" class="view settings-view">
+      <div class="settings-header">
+        <button id="btn-settings-back" class="btn-icon btn-back" type="button" title="Back" aria-label="Back">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+            <path fill="currentColor" d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"/>
+          </svg>
+        </button>
+        <span class="settings-heading">Settings</span>
+      </div>
+      <div id="settings-panel" class="settings-panel">
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Sync Threshold</div>
+            <div class="setting-desc">Percentage of episode to watch before updating MAL</div>
+          </div>
+          <div class="slider-wrapper">
+            <input type="range" id="threshold-slider" min="50" max="95" step="5" value="80">
+            <span id="threshold-val">80%</span>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Desktop Notifications</div>
+            <div class="setting-desc">Show alert when episode is synced</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-notifications" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Update List Status</div>
+            <div class="setting-desc">Set Watching / Completed automatically</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-auto-status" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Track Manga</div>
+            <div class="setting-desc">Update chapters read when you finish a chapter or move on to the next one</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-manga" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Track Rewatches &amp; Rereads</div>
+            <div class="setting-desc">On a Completed title: mark Rewatching / Rereading on MAL, and add 1 to the rewatch count when you reach the last episode or chapter</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-rewatch">
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Sync Shortened Episodes</div>
+            <div class="setting-desc">Count episodes even when the site's version is much shorter than MyAnimeList's (e.g. scenes cut). Turn off to only sync full-length episodes</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-short-versions" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Use AniSkip Ending Times</div>
+            <div class="setting-desc">Sync when the ending starts, using community timestamps (sends only the anime ID and episode number to AniSkip)</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-aniskip" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
+            <div class="setting-name">Wrong Title Matched?</div>
+            <div class="setting-desc">Forget saved title matches and re-search MAL</div>
+          </div>
+          <button id="btn-clear-cache" class="btn btn-secondary btn-sm">Reset</button>
+        </div>
+        <div id="site-list-row" class="setting-row hidden">
+          <div>
+            <div class="setting-name">Site List</div>
+            <div id="site-list-info" class="setting-desc">--</div>
+          </div>
+          <button id="btn-refresh-sites" class="btn btn-secondary btn-sm">Update now</button>
+        </div>
+        <div class="setting-row setting-col">
+          <div>
+            <div class="setting-name">Your Sites</div>
+            <div class="setting-desc">Sites you enabled — synced with your browser account</div>
+          </div>
+          <div id="user-sites-list" class="user-sites-list">
+            <div class="empty-state-sm">No sites added yet.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <footer class="footer">
+      <span id="app-version">AniSync</span>
+      <a href="https://myanimelist.net" target="_blank" rel="noopener">MyAnimeList.net</a>
+    </footer>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

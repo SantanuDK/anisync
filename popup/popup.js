@@ -1,0 +1,1213 @@
+// AniSync - Popup UI Script
+
+document.addEventListener('DOMContentLoaded', async () => {
+  // Elements
+  const statusPill = document.getElementById('status-pill');
+  const statusText = document.getElementById('status-text');
+
+  const viewLoggedOut = document.getElementById('view-logged-out');
+  const viewLoggedIn = document.getElementById('view-logged-in');
+
+  const btnLogin = document.getElementById('btn-login');
+  const btnLogout = document.getElementById('btn-logout');
+  const authError = document.getElementById('auth-error');
+
+  const userAvatar = document.getElementById('user-avatar');
+  const userName = document.getElementById('user-name');
+
+  const noPlayback = document.getElementById('no-playback');
+  const activePlayback = document.getElementById('active-playback');
+  const playbackTitle = document.getElementById('playback-title');
+  const playbackEp = document.getElementById('playback-ep');
+  const progressBarFill = document.getElementById('progress-bar-fill');
+  const playbackPercentage = document.getElementById('playback-percentage');
+  const playbackSite = document.getElementById('playback-site');
+  const btnForceSync = document.getElementById('btn-force-sync');
+  const matchText = document.getElementById('match-text');
+  const shortVersionNote = document.getElementById('short-version-note');
+  const btnFixMatch = document.getElementById('btn-fix-match');
+  const matchForm = document.getElementById('match-form');
+  const matchInput = document.getElementById('match-input');
+  const matchError = document.getElementById('match-error');
+
+  const recentList = document.getElementById('recent-list');
+
+  const btnSettings = document.getElementById('btn-settings');
+  const btnSettingsBack = document.getElementById('btn-settings-back');
+  const btnMyList = document.getElementById('btn-mylist');
+  const btnMyListBack = document.getElementById('btn-mylist-back');
+  const mlStatus = document.getElementById('ml-status');
+  const mlStatusText = document.getElementById('ml-status-text');
+  const mlStatusMenu = document.getElementById('ml-status-menu');
+  const mlItems = document.getElementById('ml-items');
+  const mlMore = document.getElementById('ml-more');
+  const myListToastBox = document.getElementById('mylist-toast');
+  const myListToastText = document.getElementById('mylist-toast-text');
+
+  const listStatusWrap = document.getElementById('list-status-wrap');
+  const btnListStatus = document.getElementById('btn-list-status');
+  const listStatusText = document.getElementById('list-status-text');
+  const listStatusMenu = document.getElementById('list-status-menu');
+  const listToast = document.getElementById('list-toast');
+  const listToastText = document.getElementById('list-toast-text');
+  const btnListUndo = document.getElementById('btn-list-undo');
+  const thresholdSlider = document.getElementById('threshold-slider');
+  const thresholdVal = document.getElementById('threshold-val');
+  const toggleNotifications = document.getElementById('toggle-notifications');
+  const toggleAutoStatus = document.getElementById('toggle-auto-status');
+  const toggleAniSkip = document.getElementById('toggle-aniskip');
+  const toggleManga = document.getElementById('toggle-manga');
+  const toggleRewatch = document.getElementById('toggle-rewatch');
+  const toggleShortVersions = document.getElementById('toggle-short-versions');
+  const btnClearCache = document.getElementById('btn-clear-cache');
+
+  // What the current session card shows: the latest of the anime being watched and
+  // the manga being read. { kind: 'anime'|'manga', title, number, pct, site, malId, malTitle }
+  let currentSession = null;
+  // Host of the active tab: the session card only shows what's playing / being read
+  // on this site. undefined = not known yet, null = not a web page (nothing shown)
+  let tabHost;
+  let latestPlayback = null;
+  let latestReading = null;
+
+  // Initialize UI state. The popup is drawn straight from storage first: asking the
+  // background worker means waiting for Chrome to wake it up when it's asleep, which
+  // left the popup blank for a while. The worker's answer then refreshes it.
+  async function renderFromStorage() {
+    const [local, session] = await Promise.all([
+      chrome.storage.local.get(['mal_tokens', 'mal_user_profile', 'settings', 'current_playback', 'current_reading']),
+      (chrome.storage.session || chrome.storage.local).get('recent_syncs')
+    ]);
+    if (local.mal_tokens?.access_token) {
+      renderLoggedIn(local.mal_user_profile || null, local.current_playback || null, local.current_reading || null,
+        Array.isArray(session.recent_syncs) ? session.recent_syncs : [], local.settings || null);
+    } else {
+      renderLoggedOut(local.settings || null);
+    }
+  }
+
+  async function init() {
+    try {
+      await renderFromStorage();
+    } catch (err) {
+      console.warn('Could not read saved state:', err);
+    }
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+      if (res && res.isLoggedIn) {
+        renderLoggedIn(res.profile, res.currentPlayback, res.currentReading, res.recentSyncs, res.settings);
+      } else {
+        renderLoggedOut(res?.settings || null);
+      }
+    } catch (err) {
+      console.error('Failed to get status:', err);
+      renderLoggedOut();
+    }
+  }
+
+  function renderLoggedOut(settings = null) {
+    statusPill.className = 'status-pill offline';
+    statusText.textContent = 'Disconnected';
+    viewLoggedOut.classList.remove('hidden');
+    viewLoggedIn.classList.add('hidden');
+    btnMyList.classList.add('hidden');
+    if (document.body.classList.contains('mylist-open')) showPage('main');
+    applySettings(settings);
+  }
+
+  function renderLoggedIn(profile, playback, reading, recentSyncs, settings) {
+    statusPill.className = 'status-pill online';
+    statusText.textContent = 'Tracking Active';
+
+    viewLoggedOut.classList.add('hidden');
+    viewLoggedIn.classList.remove('hidden');
+    btnMyList.classList.remove('hidden');
+
+    // Profile
+    if (profile) {
+      userName.textContent = profile.name || 'MyAnimeList User';
+      userAvatar.src = profile.picture || chrome.runtime.getURL('icons/icon48.png');
+    }
+
+    // Playback / reading
+    latestPlayback = playback;
+    latestReading = reading;
+    updateSessionUI();
+
+    // Recent Syncs
+    renderRecentList(recentSyncs || []);
+
+    applySettings(settings);
+  }
+
+  function applySettings(settings) {
+    if (!settings) return;
+    thresholdSlider.value = settings.syncThreshold || 80;
+    thresholdVal.textContent = `${thresholdSlider.value}%`;
+    toggleNotifications.checked = settings.notificationsEnabled !== false;
+    toggleAutoStatus.checked = settings.autoUpdateStatus !== false;
+    toggleAniSkip.checked = settings.useAniSkip !== false;
+    toggleManga.checked = settings.trackManga !== false;
+    toggleRewatch.checked = settings.trackRewatches === true;
+    toggleShortVersions.checked = settings.syncShortVersions !== false;
+  }
+
+  const SESSION_FRESH_MS = 15 * 60 * 1000;
+
+  function toSession(playback, reading) {
+    // Same site as the active tab (www. ignored; a subdomain of either side counts)
+    const onThisTab = (x) => {
+      const site = normalizeHost(x.site);
+      return !!tabHost && !!site &&
+        (site === tabHost || site.endsWith('.' + tabHost) || tabHost.endsWith('.' + site));
+    };
+    const fresh = (x) => x && x.updatedAt && Date.now() - x.updatedAt < SESSION_FRESH_MS && onThisTab(x);
+    const anime = fresh(playback) && playback.animeTitle ? {
+      kind: 'anime',
+      title: playback.animeTitle,
+      number: playback.episodeNumber,
+      pct: playback.percentage || 0,
+      // Share of the episode that actually played (skips excluded)
+      // Hidden until the detector reports it (it doesn't yet), instead of a fake "watched 0%"
+      playedPct: playback.duration > 0 && playback.playedSeconds != null ? (playback.playedSeconds / playback.duration) * 100 : null,
+      site: playback.site,
+      malId: playback.malId || null,
+      // MAL entry it matched (most sites don't name one): the list status button uses it
+      listId: playback.matchedMalId || playback.malId || null,
+      malTitle: playback.malTitle || null,
+      reason: playback.reason || null,
+      shortVersion: playback.shortVersion || null,
+      updatedAt: playback.updatedAt
+    } : null;
+    const manga = fresh(reading) && reading.mangaTitle ? {
+      kind: 'manga',
+      title: reading.mangaTitle,
+      number: reading.chapterNumber,
+      pct: reading.maxProgress || reading.progress || 0,
+      site: reading.site,
+      malId: reading.malId || null,
+      listId: reading.malId || null,
+      malTitle: reading.malTitle || null,
+      updatedAt: reading.updatedAt
+    } : null;
+    if (anime && manga) return anime.updatedAt >= manga.updatedAt ? anime : manga;
+    return anime || manga;
+  }
+
+  function updateSessionUI() {
+    const session = toSession(latestPlayback, latestReading);
+    const changed = !currentSession || !session ||
+      currentSession.kind !== session.kind || currentSession.title !== session.title;
+    currentSession = session;
+
+    if (!session) {
+      noPlayback.classList.remove('hidden');
+      activePlayback.classList.add('hidden');
+      renderListStatus();
+      return;
+    }
+    noPlayback.classList.add('hidden');
+    activePlayback.classList.remove('hidden');
+
+    playbackTitle.textContent = session.title;
+    playbackTitle.title = session.title;
+    playbackEp.textContent = `${session.kind === 'manga' ? 'CH' : 'EP'} ${session.number ?? '?'}`;
+    const pct = Math.min(100, Math.max(0, Math.round(session.pct)));
+    progressBarFill.style.width = `${pct}%`;
+    const playedPct = session.playedPct != null ? Math.min(100, Math.round(session.playedPct)) : null;
+    playbackPercentage.textContent = session.kind === 'manga'
+      ? `${pct}% read`
+      : `${pct}%${playedPct != null ? ` · watched ${playedPct}%` : ''}`;
+    playbackPercentage.title = session.kind === 'manga' ? '' : 'Position in the video · share that actually played (an episode needs 50% played to count)';
+    playbackSite.textContent = session.site || (session.kind === 'manga' ? 'Manga Site' : 'Streaming Site');
+
+    // The match line is one line cut off with "…" (MAL titles are often long), so
+    // anything the user must see goes on the note line below it instead
+    matchText.textContent = session.malTitle
+      ? `MAL: ${session.malTitle}`
+      : 'Not matched on MyAnimeList yet';
+    matchText.title = matchText.textContent;
+
+    const sv = session.kind === 'anime' ? session.shortVersion : null;
+    let note = '';
+    const ls = listState && listState.key === sessionKey(session) ? listState : null;
+    if (ls?.removed) {
+      note = `Removed from your list: AniSync won't add it back this session. Pick a status to add it again.`;
+    } else if (session.reason) {
+      note = `Not syncing: ${session.reason}.`;
+    } else if (sv) {
+      const min = (s) => { const m = s / 60; return `${m < 10 ? Math.round(m * 10) / 10 : Math.round(m)} min`; };
+      note = `This site's version is ${min(sv.videoSeconds)}, MyAnimeList's is ${min(sv.malSeconds)}: ` +
+        'scenes may be cut. It still counts when you watch it (Settings → Sync Shortened Episodes).';
+    }
+    shortVersionNote.textContent = note;
+    shortVersionNote.classList.toggle('hidden', !note);
+
+    if (changed) {
+      matchForm.classList.add('hidden');
+      matchError.classList.add('hidden');
+    }
+    renderListStatus();
+  }
+
+  // ---------- Your status on MyAnimeList (button on the Current Session card) ----------
+
+  const STATUS_OPTIONS = {
+    anime: [['watching', 'Watching'], ['completed', 'Completed'], ['on_hold', 'On-Hold'], ['dropped', 'Dropped'], ['plan_to_watch', 'Plan to Watch']],
+    manga: [['reading', 'Reading'], ['completed', 'Completed'], ['on_hold', 'On-Hold'], ['dropped', 'Dropped'], ['plan_to_read', 'Plan to Read']]
+  };
+  // { key, kind, malId, loading, busy, error, onList, status, repeating, removed }
+  let listState = null;
+  let armTimer = null;
+  let openMenu = null; // { menu, button }: the one status menu that is open
+
+  const sessionKey = (s) => (s && s.listId ? `${s.kind}:${s.listId}` : null);
+
+  function statusLabel(kind, status, repeating) {
+    if (repeating) return kind === 'manga' ? 'Rereading' : 'Rewatching';
+    return (STATUS_OPTIONS[kind].find(([v]) => v === status) || [])[1] || status;
+  }
+
+  // Closes the menu only if it's this card's (a My List row's menu may be open)
+  function closeSessionMenu() {
+    if (openMenu?.menu === listStatusMenu) closeListMenu();
+  }
+
+  function renderListStatus() {
+    const key = sessionKey(currentSession);
+    listStatusWrap.classList.toggle('hidden', !key);
+    if (!key) {
+      closeSessionMenu();
+      return;
+    }
+    if (!listState || listState.key !== key) {
+      // Another anime / manga: forget the old one's menu and messages
+      closeSessionMenu();
+      hideToast();
+      loadListStatus(currentSession);
+    }
+    const st = listState;
+    btnListStatus.disabled = !!(st.loading || st.busy);
+    btnListStatus.classList.toggle('not-on-list', !st.loading && !st.error && !st.onList);
+    listStatusText.textContent = st.loading ? 'Checking…'
+      : st.busy ? 'Saving…'
+      : st.error ? 'List status'
+      : st.onList ? statusLabel(st.kind, st.status, st.repeating)
+      : '+ Add to list';
+  }
+
+  async function loadListStatus(s) {
+    const key = sessionKey(s);
+    const base = { key, kind: s.kind, malId: s.listId };
+    listState = { ...base, loading: true };
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'GET_LIST_STATUS', data: { kind: s.kind, malId: s.listId } });
+      if (!res?.success) throw new Error(res?.error || 'Could not read your list');
+      if (listState.key !== key) return;
+      listState = { ...base, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed };
+    } catch (err) {
+      if (listState.key !== key) return;
+      listState = { ...base, error: err.message || 'Could not read your list' };
+    }
+    updateSessionUI();
+  }
+
+  function closeListMenu() {
+    clearTimeout(armTimer);
+    if (!openMenu) return;
+    openMenu.menu.classList.add('hidden');
+    openMenu.menu.innerHTML = '';
+    openMenu.button.setAttribute('aria-expanded', 'false');
+    openMenu = null;
+  }
+
+  // The status menu under a status button. current = the entry's status (null: not on
+  // the list). Shared by the Current Session card and the My List rows.
+  function showStatusMenu(button, menu, { kind, current, canRemove, onPick, onRemove }) {
+    closeListMenu();
+    menu.innerHTML = '';
+
+    for (const [value, label] of STATUS_OPTIONS[kind]) {
+      const isCurrent = current === value;
+      const item = document.createElement('button');
+      item.type = 'button';
+      item.setAttribute('role', 'menuitem');
+      item.textContent = label;
+      if (isCurrent) {
+        item.classList.add('current');
+        const check = document.createElement('span');
+        check.textContent = '✓';
+        item.appendChild(check);
+      }
+      item.addEventListener('click', () => {
+        closeListMenu();
+        if (!isCurrent) onPick(value, label);
+      });
+      menu.appendChild(item);
+    }
+
+    if (canRemove) {
+      const sep = document.createElement('div');
+      sep.className = 'menu-sep';
+      menu.appendChild(sep);
+
+      // Two taps: the first only arms it, so a slip of the finger can't remove anything
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.setAttribute('role', 'menuitem');
+      remove.className = 'danger';
+      remove.textContent = '🗑 Remove from list';
+      remove.addEventListener('click', () => {
+        if (!remove.classList.contains('armed')) {
+          remove.classList.add('armed');
+          remove.textContent = 'Tap again to remove';
+          clearTimeout(armTimer);
+          armTimer = setTimeout(() => {
+            remove.classList.remove('armed');
+            remove.textContent = '🗑 Remove from list';
+          }, 3000);
+          return;
+        }
+        closeListMenu();
+        onRemove();
+      });
+      menu.appendChild(remove);
+    }
+
+    menu.classList.remove('up');
+    menu.classList.remove('hidden');
+    button.setAttribute('aria-expanded', 'true');
+    openMenu = { menu, button };
+    // The popup is only as tall as its content: open upwards when there's no room below
+    if (menu.getBoundingClientRect().bottom > window.innerHeight - 4) menu.classList.add('up');
+  }
+
+  function openListMenu() {
+    const st = listState;
+    if (!st || st.loading || st.busy) return;
+    showStatusMenu(btnListStatus, listStatusMenu, {
+      kind: st.kind,
+      current: st.onList ? st.status : null,
+      canRemove: !!st.onList,
+      onPick: setListStatus,
+      onRemove: removeFromList
+    });
+  }
+
+  // A short message line with an optional Undo button
+  function makeToast(box, textEl, undoBtn = null) {
+    let timer = null;
+    const hide = () => {
+      clearTimeout(timer);
+      box.classList.add('hidden');
+    };
+    const show = (text, { undo = false, error = false, ms = 4000 } = {}) => {
+      clearTimeout(timer);
+      textEl.textContent = text;
+      box.classList.toggle('error', error);
+      if (undoBtn) undoBtn.classList.toggle('hidden', !undo);
+      box.classList.remove('hidden');
+      timer = setTimeout(hide, ms);
+    };
+    return { show, hide };
+  }
+  const sessionToast = makeToast(listToast, listToastText, btnListUndo);
+  const showToast = sessionToast.show;
+  const hideToast = sessionToast.hide;
+
+  // Runs one list change; the reply's status becomes the new state
+  async function changeList(type, extra, done) {
+    const st = listState;
+    if (!st) return;
+    const key = st.key;
+    closeListMenu();
+    listState = { ...st, busy: true };
+    renderListStatus();
+    try {
+      const res = await chrome.runtime.sendMessage({ type, data: { kind: st.kind, malId: st.malId, ...extra } });
+      if (!res?.success) throw new Error(res?.error || 'MyAnimeList did not accept the change');
+      if (listState.key !== key) return;
+      listState = { key, kind: st.kind, malId: st.malId, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed };
+      done(res);
+    } catch (err) {
+      if (listState.key !== key) return;
+      listState = { ...st, busy: false };
+      showToast(err.message || 'Something went wrong', { error: true, ms: 6000 });
+    }
+    updateSessionUI();
+  }
+
+  function setListStatus(status, label) {
+    changeList('SET_LIST_STATUS', { status }, () => showToast(`Set to ${label} on MyAnimeList`));
+  }
+
+  function removeFromList() {
+    changeList('REMOVE_FROM_LIST', { title: currentSession?.title || '' }, (res) =>
+      showToast('Removed from your list', { undo: !!res.canUndo, ms: 8000 }));
+  }
+
+  btnListStatus.addEventListener('click', () => {
+    if (openMenu?.menu === listStatusMenu) closeListMenu();
+    else openListMenu();
+  });
+  // A click anywhere outside the open menu (and its button) closes it
+  document.addEventListener('click', (e) => {
+    if (openMenu && !openMenu.menu.contains(e.target) && !openMenu.button.contains(e.target)) closeListMenu();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') closeListMenu();
+  });
+
+  // ---------- My List page (list icon in the header) ----------
+
+  const myList = { kind: 'anime', status: 'watching', items: [], hasMore: false, loading: false, error: null, seq: 0 };
+  const myListToast = makeToast(myListToastBox, myListToastText);
+
+  // The status filter: our own button + menu (the browser's <select> list looked out of place)
+  function fillStatusSelect() {
+    mlStatusText.textContent = statusLabel(myList.kind, myList.status, false);
+  }
+
+  async function loadMyList(more = false) {
+    const seq = ++myList.seq;
+    myList.loading = true;
+    myList.error = null;
+    if (!more) {
+      myList.items = [];
+      myList.hasMore = false;
+    }
+    renderMyList();
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'GET_MY_LIST',
+        data: { kind: myList.kind, status: myList.status, offset: more ? myList.items.length : 0 }
+      });
+      if (seq !== myList.seq) return;
+      if (!res?.success) throw new Error(res?.error || 'Could not load your list');
+      myList.items = more ? myList.items.concat(res.items) : res.items;
+      myList.hasMore = !!res.hasMore;
+    } catch (err) {
+      if (seq !== myList.seq) return;
+      myList.error = err.message || 'Could not load your list';
+    }
+    myList.loading = false;
+    renderMyList();
+  }
+
+  function renderMyList() {
+    closeListMenu();
+    mlItems.innerHTML = '';
+    const unit = myList.kind === 'manga' ? 'CH' : 'EP';
+
+    for (const item of myList.items) {
+      const row = document.createElement('div');
+      row.className = 'ml-item' + (item.removed ? ' removed' : '');
+
+      const img = document.createElement('img');
+      img.className = 'ml-thumb';
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = item.picture || chrome.runtime.getURL('icons/icon48.png');
+
+      const info = document.createElement('div');
+      info.className = 'ml-info';
+      const title = document.createElement('a');
+      title.className = 'ml-title';
+      title.href = `https://myanimelist.net/${myList.kind}/${item.id}`;
+      title.target = '_blank';
+      title.rel = 'noopener';
+      title.textContent = item.title;
+      title.title = item.mainTitle && item.mainTitle !== item.title ? `${item.title}\n${item.mainTitle}` : item.title;
+      const meta = document.createElement('div');
+      meta.className = 'ml-meta';
+      meta.textContent = `${unit} ${item.progress} / ${item.total || '?'}${item.score ? ` · ★ ${item.score}` : ''}`;
+      info.append(title, meta);
+      // Progress bar only when the total is known (airing shows often have none yet)
+      if (item.total > 0) {
+        const bar = document.createElement('div');
+        bar.className = 'ml-progress';
+        const fill = document.createElement('span');
+        fill.style.width = `${Math.min(100, Math.round((item.progress / item.total) * 100))}%`;
+        bar.appendChild(fill);
+        info.appendChild(bar);
+      }
+      row.append(img, info);
+
+      if (item.removed) {
+        const box = document.createElement('div');
+        box.className = 'ml-removed';
+        box.textContent = 'Removed';
+        if (item.canUndo) {
+          const undo = document.createElement('button');
+          undo.type = 'button';
+          undo.className = 'link-btn';
+          undo.textContent = 'Undo';
+          undo.disabled = !!item.busy;
+          undo.addEventListener('click', () => changeMyListItem(item, 'UNDO_REMOVE', {}, () => myListToast.show(`Restored ${item.title}`)));
+          box.appendChild(undo);
+        }
+        row.appendChild(box);
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'list-status-wrap';
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.setAttribute('aria-haspopup', 'menu');
+        btn.setAttribute('aria-expanded', 'false');
+        btn.disabled = !!item.busy;
+        const text = statusLabel(myList.kind, item.status, item.repeating);
+        // Same status as the filter above: no need to repeat it on every row, just the arrow.
+        // A changed status (e.g. "Dropped") still shows, so it's clear what moved.
+        const compact = !item.busy && item.status === myList.status && !item.repeating;
+        btn.className = 'list-status-btn' + (compact ? ' compact' : '');
+        btn.title = `Change status (now: ${text})`;
+        btn.setAttribute('aria-label', btn.title);
+        const caret = document.createElement('span');
+        caret.className = 'list-status-caret';
+        if (compact) {
+          btn.append(caret);
+        } else {
+          const label = document.createElement('span');
+          label.textContent = item.busy ? 'Saving…' : text;
+          btn.append(label, caret);
+        }
+        const menu = document.createElement('div');
+        menu.className = 'list-status-menu hidden';
+        menu.setAttribute('role', 'menu');
+        btn.addEventListener('click', () => {
+          if (openMenu?.menu === menu) return closeListMenu();
+          showStatusMenu(btn, menu, {
+            kind: myList.kind,
+            current: item.status,
+            canRemove: true,
+            onPick: (status, text) => changeMyListItem(item, 'SET_LIST_STATUS', { status }, () => {
+              if (status === 'completed' && item.total) item.progress = item.total;
+              myListToast.show(`${item.title}: ${text}`);
+            }),
+            onRemove: () => changeMyListItem(item, 'REMOVE_FROM_LIST', {}, () => myListToast.show(`Removed ${item.title} from your list`))
+          });
+        });
+        wrap.append(btn, menu);
+        row.appendChild(wrap);
+      }
+      mlItems.appendChild(row);
+    }
+
+    if (myList.loading || myList.error || myList.items.length === 0) {
+      const note = document.createElement('div');
+      note.className = myList.error ? 'error-msg' : 'empty-state-sm';
+      const label = (STATUS_OPTIONS[myList.kind].find(([v]) => v === myList.status) || [])[1];
+      note.textContent = myList.loading ? 'Loading your list…'
+        : myList.error ? myList.error
+        : `Nothing on your ${label} list.`;
+      mlItems.appendChild(note);
+    }
+    mlMore.classList.toggle('hidden', myList.loading || !myList.hasMore);
+  }
+
+  async function changeMyListItem(item, type, extra, done) {
+    item.busy = true;
+    renderMyList();
+    try {
+      const res = await chrome.runtime.sendMessage({ type, data: { kind: myList.kind, malId: item.id, ...extra } });
+      if (!res?.success) throw new Error(res?.error || 'MyAnimeList did not accept the change');
+      item.removed = !res.onList;
+      item.canUndo = !!res.canUndo;
+      if (res.onList) {
+        item.status = res.status;
+        item.repeating = res.repeating;
+      }
+      done(res);
+    } catch (err) {
+      myListToast.show(err.message || 'Something went wrong', { error: true, ms: 6000 });
+    }
+    item.busy = false;
+    renderMyList();
+  }
+
+  document.querySelectorAll('.ml-kind-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (btn.dataset.kind === myList.kind) return;
+      myList.kind = btn.dataset.kind;
+      myList.status = myList.kind === 'manga' ? 'reading' : 'watching';
+      document.querySelectorAll('.ml-kind-btn').forEach(b => b.classList.toggle('active', b === btn));
+      fillStatusSelect();
+      myListToast.hide();
+      loadMyList();
+    });
+  });
+  mlStatus.addEventListener('click', () => {
+    if (openMenu?.menu === mlStatusMenu) return closeListMenu();
+    showStatusMenu(mlStatus, mlStatusMenu, {
+      kind: myList.kind,
+      current: myList.status,
+      canRemove: false,
+      onPick: (status) => {
+        myList.status = status;
+        fillStatusSelect();
+        myListToast.hide();
+        loadMyList();
+      }
+    });
+  });
+  mlMore.addEventListener('click', () => loadMyList(true));
+  fillStatusSelect();
+
+  btnListUndo.addEventListener('click', () => {
+    hideToast();
+    changeList('UNDO_REMOVE', {}, () => showToast('Restored on your list'));
+  });
+
+  function renderRecentList(syncs) {
+    if (!syncs || syncs.length === 0) {
+      recentList.innerHTML = '<div class="empty-state-sm">No episodes synced yet.</div>';
+      return;
+    }
+
+    recentList.innerHTML = '';
+    syncs.slice(0, 5).forEach(item => {
+      const isManga = item.kind === 'manga';
+      const a = document.createElement('a');
+      a.className = 'recent-item';
+      a.href = isManga
+        ? `https://myanimelist.net/manga/${item.mangaId}`
+        : `https://myanimelist.net/anime/${item.animeId}`;
+      a.target = '_blank';
+      a.rel = 'noopener';
+
+      const img = document.createElement('img');
+      img.className = 'recent-thumb';
+      img.src = item.imageUrl || chrome.runtime.getURL('icons/icon48.png');
+      img.alt = item.title;
+
+      const info = document.createElement('div');
+      info.className = 'recent-info';
+
+      const title = document.createElement('div');
+      title.className = 'recent-title';
+      title.textContent = item.title;
+
+      const meta = document.createElement('div');
+      meta.className = 'recent-meta';
+      const repeatTag = item.repeat ? (isManga ? ' (reread)' : ' (rewatch)') : '';
+      meta.textContent = isManga
+        ? `Chapter ${item.chapter}${item.totalChapters ? ` / ${item.totalChapters}` : ''}${repeatTag} • ${formatTimeAgo(item.syncedAt)}`
+        : `Episode ${item.episode}${item.totalEpisodes ? ` / ${item.totalEpisodes}` : ''}${repeatTag} • ${formatTimeAgo(item.syncedAt)}`;
+
+      info.appendChild(title);
+      info.appendChild(meta);
+      a.appendChild(img);
+      a.appendChild(info);
+      recentList.appendChild(a);
+    });
+  }
+
+  function formatTimeAgo(timestamp) {
+    if (!timestamp) return 'Just now';
+    const elapsed = Math.floor((Date.now() - timestamp) / 1000);
+    if (elapsed < 60) return 'Just now';
+    if (elapsed < 3600) return `${Math.floor(elapsed / 60)}m ago`;
+    if (elapsed < 86400) return `${Math.floor(elapsed / 3600)}h ago`;
+    return `${Math.floor(elapsed / 86400)}d ago`;
+  }
+
+  // Login handler
+  btnLogin.addEventListener('click', async () => {
+    btnLogin.disabled = true;
+    btnLogin.textContent = 'Connecting to MAL...';
+    authError.classList.add('hidden');
+
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'LOGIN' });
+      if (res && res.success && res.pending) {
+        // Firefox / Android: login continues in the MyAnimeList tab that just opened
+        authError.textContent = 'Finish logging in on the MyAnimeList tab, then open AniSync again.';
+        authError.classList.remove('hidden');
+      } else if (res && res.success) {
+        init();
+      } else {
+        authError.textContent = res?.error || 'Login failed. Please try again.';
+        authError.classList.remove('hidden');
+      }
+    } catch (err) {
+      authError.textContent = err.message || 'Login encountered an error.';
+      authError.classList.remove('hidden');
+    } finally {
+      btnLogin.disabled = false;
+      btnLogin.innerHTML = `
+        <svg class="mal-icon" viewBox="0 0 24 24" width="18" height="18">
+          <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15h-2v-6h2v6zm4 0h-2v-6h2v6zm-2-8c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/>
+        </svg>
+        Log in with MyAnimeList
+      `;
+    }
+  });
+
+  // Logout handler
+  btnLogout.addEventListener('click', async () => {
+    if (confirm('Disconnect MyAnimeList account?')) {
+      await chrome.runtime.sendMessage({ type: 'LOGOUT' });
+      renderLoggedOut();
+    }
+  });
+
+  // Force Sync button
+  btnForceSync.addEventListener('click', async () => {
+    const session = currentSession;
+    if (!session) return;
+
+    btnForceSync.disabled = true;
+    btnForceSync.textContent = 'Syncing...';
+
+    try {
+      const res = await chrome.runtime.sendMessage(session.kind === 'manga'
+        ? {
+          type: 'SYNC_CHAPTER',
+          data: { mangaTitle: session.title, chapterNumber: session.number, malId: session.malId }
+        }
+        : {
+          type: 'SYNC_EPISODE',
+          data: { animeTitle: session.title, episodeNumber: session.number, malId: session.malId }
+        });
+
+      if (res && res.success && res.removed) {
+        showToast(res.message, { ms: 6000 });
+        btnForceSync.disabled = false;
+        btnForceSync.textContent = 'Force Sync Now';
+      } else if (res && res.success) {
+        btnForceSync.textContent = 'Synced ✓';
+        setTimeout(() => {
+          btnForceSync.disabled = false;
+          btnForceSync.textContent = 'Force Sync Now';
+        }, 2000);
+        // Refresh recent
+        const status = await chrome.runtime.sendMessage({ type: 'GET_STATUS' });
+        if (status?.recentSyncs) renderRecentList(status.recentSyncs);
+      } else {
+        alert(res?.error || 'Failed to sync.');
+        btnForceSync.disabled = false;
+        btnForceSync.textContent = 'Force Sync Now';
+      }
+    } catch (err) {
+      alert(`Error: ${err.message}`);
+      btnForceSync.disabled = false;
+      btnForceSync.textContent = 'Force Sync Now';
+    }
+  });
+
+  // ---------- "Wrong match?": point this title at the right MAL entry ----------
+
+  btnFixMatch.addEventListener('click', () => {
+    const show = matchForm.classList.contains('hidden');
+    matchForm.classList.toggle('hidden', !show);
+    matchError.classList.add('hidden');
+    if (show) {
+      matchInput.value = '';
+      matchInput.placeholder = `MyAnimeList ${currentSession?.kind === 'manga' ? 'manga' : 'anime'} link or ID`;
+      matchInput.focus();
+    }
+  });
+
+  // Accepts "https://myanimelist.net/manga/2/Berserk", "myanimelist.net/anime/5114" or "5114"
+  function parseMalInput(text) {
+    const str = (text || '').trim();
+    const link = str.match(/myanimelist\.net\/(anime|manga)\/(\d{1,7})/i);
+    if (link) return { kind: link[1].toLowerCase(), id: Number(link[2]) };
+    if (/^\d{1,7}$/.test(str) && Number(str) > 0) return { kind: null, id: Number(str) };
+    return null;
+  }
+
+  function showMatchError(text) {
+    matchError.textContent = text;
+    matchError.classList.remove('hidden');
+  }
+
+  matchForm.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const session = currentSession;
+    if (!session) return;
+    const parsed = parseMalInput(matchInput.value);
+    if (!parsed) return showMatchError('Paste a MyAnimeList link (or just the number in it).');
+    if (parsed.kind && parsed.kind !== session.kind) {
+      return showMatchError(`That's a MyAnimeList ${parsed.kind} link, but this is ${session.kind === 'manga' ? 'a manga' : 'an anime'}.`);
+    }
+
+    const btn = document.getElementById('btn-save-match');
+    btn.disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'SET_MATCH_OVERRIDE',
+        data: { kind: session.kind, title: session.title, malId: parsed.id }
+      });
+      if (res?.success) {
+        matchForm.classList.add('hidden');
+        matchError.classList.add('hidden');
+        session.malId = res.entry.id;
+        session.listId = res.entry.id;
+        session.malTitle = res.entry.title;
+        matchText.textContent = `MAL: ${res.entry.title}`;
+        matchText.title = matchText.textContent;
+        renderListStatus();
+      } else {
+        showMatchError(res?.error || 'Could not save the match.');
+      }
+    } catch (err) {
+      showMatchError(err.message || 'Could not save the match.');
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  // Header icons: Settings and My List are their own pages, so the main page stays short
+  function showPage(page) {
+    closeListMenu();
+    const body = document.body;
+    const wasMyList = body.classList.contains('mylist-open');
+    body.classList.toggle('settings-open', page === 'settings');
+    body.classList.toggle('mylist-open', page === 'mylist');
+    btnSettings.title = page === 'settings' ? 'Close settings' : 'Settings';
+    btnMyList.title = page === 'mylist' ? 'Close My List' : 'My List';
+    if (page === 'mylist' && !wasMyList) loadMyList();
+    if (page === 'main' && wasMyList) {
+      // The list may have changed on My List: read the session's status again
+      listState = null;
+      updateSessionUI();
+    }
+    window.scrollTo(0, 0);
+  }
+  const currentPage = () => document.body.classList.contains('settings-open') ? 'settings'
+    : document.body.classList.contains('mylist-open') ? 'mylist' : 'main';
+  btnSettings.addEventListener('click', () => showPage(currentPage() === 'settings' ? 'main' : 'settings'));
+  btnSettingsBack.addEventListener('click', () => showPage('main'));
+  btnMyList.addEventListener('click', () => showPage(currentPage() === 'mylist' ? 'main' : 'mylist'));
+  btnMyListBack.addEventListener('click', () => showPage('main'));
+
+  // Threshold slider change
+  thresholdSlider.addEventListener('input', (e) => {
+    thresholdVal.textContent = `${e.target.value}%`;
+  });
+
+  thresholdSlider.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.syncThreshold = parseInt(e.target.value, 10);
+    await chrome.storage.local.set({ settings });
+  });
+
+  // Notification toggle change
+  toggleNotifications.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.notificationsEnabled = e.target.checked;
+    await chrome.storage.local.set({ settings });
+  });
+
+  // Auto status toggle change
+  toggleAutoStatus.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.autoUpdateStatus = e.target.checked;
+    await chrome.storage.local.set({ settings });
+  });
+
+  // AniSkip toggle change
+  toggleAniSkip.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.useAniSkip = e.target.checked;
+    await chrome.storage.local.set({ settings });
+  });
+
+  // Manga toggle change
+  toggleManga.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.trackManga = e.target.checked;
+    await chrome.storage.local.set({ settings });
+  });
+
+  // Rewatch / reread tracking toggle
+  toggleRewatch.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.trackRewatches = e.target.checked;
+    await chrome.storage.local.set({ settings });
+  });
+
+  // Count episodes the site shortened (e.g. scenes cut)
+  toggleShortVersions.addEventListener('change', async (e) => {
+    const { settings = {} } = await chrome.storage.local.get('settings');
+    settings.syncShortVersions = e.target.checked;
+    await chrome.storage.local.set({ settings });
+  });
+
+  // ---------- Site list info (stays hidden: the built-in list is fixed) ----------
+  const siteListRow = document.getElementById('site-list-row');
+  const siteListInfo = document.getElementById('site-list-info');
+  const btnRefreshSites = document.getElementById('btn-refresh-sites');
+
+  function renderSiteList(meta, canRefresh) {
+    siteListRow.classList.toggle('hidden', !canRefresh);
+    if (!meta) {
+      siteListInfo.textContent = 'Not loaded yet';
+      return;
+    }
+    let text = `${meta.sites} anime sites · ${meta.mangaSites || 0} manga sites · ${meta.domains + (meta.mangaDomains || 0)} domains · checked ${formatTimeAgo(meta.checkedAt)} (${meta.source})`;
+    const ch = meta.lastChange;
+    if (ch) text += ` · last change ${formatTimeAgo(ch.at)}: +${ch.added.length} / −${ch.removed.length}`;
+    siteListInfo.textContent = text;
+    siteListInfo.title = ch ? `Added: ${ch.added.join(', ') || '—'}\nRemoved: ${ch.removed.join(', ') || '—'}` : '';
+  }
+
+  chrome.runtime.sendMessage({ type: 'GET_STATUS' }).then((res) => {
+    if (res) renderSiteList(res.siteList, res.canRefreshSites);
+  }).catch(() => {});
+
+  btnRefreshSites.addEventListener('click', async () => {
+    btnRefreshSites.disabled = true;
+    btnRefreshSites.textContent = 'Updating...';
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'REFRESH_SITES_NOW' });
+      renderSiteList(res?.siteList, true);
+    } catch (_) {}
+    btnRefreshSites.disabled = false;
+    btnRefreshSites.textContent = 'Update now';
+  });
+
+  // Clear cached title matches so the next sync re-searches MAL
+  btnClearCache.addEventListener('click', async () => {
+    btnClearCache.disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'CLEAR_MATCH_CACHE' });
+      btnClearCache.textContent = res?.success ? 'Cleared ✓' : 'Failed';
+    } catch (err) {
+      btnClearCache.textContent = 'Failed';
+    }
+    setTimeout(() => {
+      btnClearCache.disabled = false;
+      btnClearCache.textContent = 'Reset';
+    }, 2000);
+  });
+
+  // ---------- This site / user-enabled sites ----------
+
+  const siteSection = document.getElementById('site-section');
+  const siteHost = document.getElementById('site-host');
+  const siteState = document.getElementById('site-state');
+  const siteHint = document.getElementById('site-hint');
+  const btnSiteToggle = document.getElementById('btn-site-toggle');
+  const userSitesList = document.getElementById('user-sites-list');
+  const siteAccessBanner = document.getElementById('site-access-banner');
+  const siteAccessCount = document.getElementById('site-access-count');
+  const btnGrantAll = document.getElementById('btn-grant-all');
+
+  // Embeds that are never the video player (ads, comments, captchas, analytics)
+  const IGNORED_FRAME_HOSTS = [
+    'google.com', 'googlesyndication.com', 'doubleclick.net', 'googletagmanager.com', 'gstatic.com',
+    'facebook.com', 'twitter.com', 'x.com', 'disqus.com', 'recaptcha.net', 'hcaptcha.com',
+    'discord.com', 'cloudflare.com', 'amazon-adsystem.com', 'youtube.com'
+  ];
+
+  let siteCtx = null;    // { tabId, host, frames }
+  let siteStatus = null; // response of SITE_STATUS
+
+  const originsFor = (host) => [`*://${host}/*`, `*://*.${host}/*`];
+  const normalizeHost = (h) => (h || '').toLowerCase().replace(/^www\./, '');
+
+  // Player iframes live on other domains; the store edition needs access to them too.
+  async function collectFrameHosts(tabId, host) {
+    if (!chrome.scripting?.executeScript) return [];
+    try {
+      const results = await chrome.scripting.executeScript({
+        target: { tabId },
+        func: () => [...document.querySelectorAll('iframe')]
+          .map(f => f.src || f.getAttribute('data-src') || '')
+          .filter(Boolean)
+      });
+      const hosts = new Set();
+      for (const src of results?.[0]?.result || []) {
+        try {
+          const h = normalizeHost(new URL(src).hostname);
+          const ignored = IGNORED_FRAME_HOSTS.some(i => h === i || h.endsWith('.' + i));
+          if (h && h !== host && !h.endsWith('.' + host) && !ignored) hosts.add(h);
+        } catch (_) {}
+      }
+      return [...hosts].slice(0, 6);
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function renderUserSites(sites) {
+    userSitesList.innerHTML = '';
+    if (!sites || sites.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'empty-state-sm';
+      empty.textContent = 'No sites added yet.';
+      userSitesList.appendChild(empty);
+      return;
+    }
+    for (const site of sites) {
+      const row = document.createElement('div');
+      row.className = 'user-site-item';
+      const name = document.createElement('span');
+      name.textContent = site.domain;
+      name.title = site.frames?.length ? `Player: ${site.frames.join(', ')}` : site.domain;
+      const btn = document.createElement('button');
+      btn.className = 'btn-remove';
+      btn.title = `Remove ${site.domain}`;
+      btn.textContent = '×';
+      btn.addEventListener('click', async () => {
+        await removeUserSite(site.domain);
+        await initSite();
+      });
+      row.appendChild(name);
+      row.appendChild(btn);
+      userSitesList.appendChild(row);
+    }
+  }
+
+  function renderSite() {
+    const st = siteStatus;
+    renderUserSites(st?.userSites || []);
+
+    const needing = st?.needingAccess || [];
+    siteAccessBanner.classList.toggle('hidden', needing.length === 0);
+    siteAccessCount.textContent = String(needing.length);
+
+    if (!siteCtx || !st) {
+      siteSection.classList.add('hidden');
+      return;
+    }
+    siteSection.classList.remove('hidden');
+    siteHost.textContent = siteCtx.host;
+    siteState.classList.remove('site-state-on');
+    siteHint.classList.add('hidden');
+    btnSiteToggle.classList.remove('hidden');
+    btnSiteToggle.disabled = false;
+
+    if (st.builtin) {
+      const kinds = [st.builtinAnime && 'anime', st.builtinManga && 'manga'].filter(Boolean).join(' + ');
+      siteState.textContent = `✓ Supported out of the box${kinds ? ` (${kinds})` : ''}`;
+      siteState.classList.add('site-state-on');
+      btnSiteToggle.classList.add('hidden');
+    } else if (st.userSite) {
+      siteState.textContent = '✓ Enabled by you';
+      siteState.classList.add('site-state-on');
+      btnSiteToggle.textContent = 'Disable';
+    } else {
+      siteState.textContent = 'Not tracked on this site';
+      btnSiteToggle.textContent = 'Enable';
+      if (!st.staticContentScripts) siteHint.classList.remove('hidden');
+    }
+  }
+
+  async function initSite() {
+    let tab = null;
+    try {
+      [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    } catch (_) {}
+
+    let host = null;
+    try {
+      const url = new URL(tab?.url || '');
+      if (url.protocol === 'http:' || url.protocol === 'https:') host = normalizeHost(url.hostname);
+    } catch (_) {}
+
+    try {
+      siteStatus = await chrome.runtime.sendMessage({ type: 'SITE_STATUS', hostname: host || '' });
+    } catch (_) {
+      siteStatus = null;
+    }
+
+    siteCtx = host ? { tabId: tab.id, host, frames: siteCtx?.host === host ? siteCtx.frames : [] } : null;
+    renderSite();
+    tabHost = host;
+    updateSessionUI();
+
+    // Look for the player iframe up front, so the click handler can request
+    // permission immediately (permission prompts need a direct user click)
+    if (siteCtx && siteStatus && !siteStatus.staticContentScripts && !siteStatus.builtin && !siteStatus.userSite) {
+      siteCtx.frames = await collectFrameHosts(siteCtx.tabId, siteCtx.host);
+    }
+  }
+
+  async function removeUserSite(domain) {
+    const { user_sites = [] } = await chrome.storage.sync.get('user_sites');
+    const site = user_sites.find(s => s.domain === domain);
+    const remaining = user_sites.filter(s => s.domain !== domain);
+    await chrome.storage.sync.set({ user_sites: remaining });
+
+    if (site && siteStatus && !siteStatus.staticContentScripts) {
+      // Don't revoke a player host another enabled site still uses
+      const stillUsed = new Set(remaining.flatMap(s => [s.domain, ...(s.frames || [])]));
+      const hosts = [site.domain, ...(site.frames || [])].filter(h => !stillUsed.has(h));
+      if (hosts.length) {
+        try {
+          await chrome.permissions.remove({ origins: hosts.flatMap(originsFor) });
+        } catch (_) {}
+      }
+    }
+    await chrome.runtime.sendMessage({ type: 'APPLY_USER_SITES' }).catch(() => {});
+  }
+
+  btnSiteToggle.addEventListener('click', async () => {
+    if (!siteCtx || !siteStatus) return;
+    const { tabId, host, frames } = siteCtx;
+
+    if (siteStatus.userSite) {
+      btnSiteToggle.disabled = true;
+      await removeUserSite(siteStatus.userSite.domain);
+      chrome.tabs.reload(tabId).catch(() => {});
+      await initSite();
+      return;
+    }
+
+    // Store edition: ask the browser for access first (must be the first await after the click)
+    if (!siteStatus.staticContentScripts) {
+      let granted = false;
+      try {
+        granted = await chrome.permissions.request({ origins: [host, ...frames].flatMap(originsFor) });
+      } catch (err) {
+        siteState.textContent = `Could not request access: ${err.message}`;
+        return;
+      }
+      if (!granted) {
+        siteState.textContent = 'Access was not granted';
+        return;
+      }
+    }
+
+    btnSiteToggle.disabled = true;
+    const { user_sites = [] } = await chrome.storage.sync.get('user_sites');
+    const next = user_sites.filter(s => s.domain !== host).concat([{ domain: host, frames }]);
+    await chrome.storage.sync.set({ user_sites: next });
+
+    // Make sure the detector is registered before reloading the page
+    await chrome.runtime.sendMessage({ type: 'APPLY_USER_SITES' }).catch(() => {});
+    chrome.tabs.reload(tabId).catch(() => {});
+    await initSite();
+  });
+
+  btnGrantAll.addEventListener('click', async () => {
+    const needing = new Set(siteStatus?.needingAccess || []);
+    const sites = (siteStatus?.userSites || []).filter(s => needing.has(s.domain));
+    const origins = sites.flatMap(s => [s.domain, ...(s.frames || [])]).flatMap(originsFor);
+    if (origins.length === 0) return;
+    try {
+      const granted = await chrome.permissions.request({ origins });
+      if (granted) await chrome.runtime.sendMessage({ type: 'APPLY_USER_SITES' }).catch(() => {});
+    } catch (_) {}
+    await initSite();
+  });
+
+  initSite();
+
+  // Version from the manifest, so the footer can't fall behind a release
+  document.getElementById('app-version').textContent = `AniSync v${chrome.runtime.getManifest().version}`;
+
+  // Initial load
+  init();
+
+  // Poll for live playback changes while popup is open
+  setInterval(async () => {
+    const { current_playback, current_reading } = await chrome.storage.local.get(['current_playback', 'current_reading']);
+    latestPlayback = current_playback || null;
+    latestReading = current_reading || null;
+    updateSessionUI();
+  }, 3000);
+});

@@ -1,0 +1,64 @@
+{
+  "manifest_version": 3,
+  "name": "AniSync - Anime Tracker for MyAnimeList",
+  "version": "1.3.1",
+  "description": "Automatically detects the anime and episode you are watching on streaming sites and syncs your progress to MyAnimeList.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "AniSync",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "identity",
+    "notifications",
+    "alarms",
+    "activeTab",
+    "scripting"
+  ],
+  "host_permissions": [
+    "https://api.myanimelist.net/*",
+    "https://myanimelist.net/*",
+    "https://api.aniskip.com/*",
+    "*://*.crunchyroll.com/*",
+    "*://*.youtube.com/*",
+    "*://*.netflix.com/*",
+    "*://*.hidive.com/*",
+    "*://*.bilibili.com/*",
+    "*://*.bilibili.tv/*",
+    "*://*.retrocrush.tv/*",
+    "*://*.hulu.com/*"
+  ],
+  "optional_host_permissions": [
+    "*://*/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.crunchyroll.com/*",
+        "*://*.youtube.com/*",
+        "*://*.netflix.com/*",
+        "*://*.hidive.com/*",
+        "*://*.bilibili.com/*",
+        "*://*.bilibili.tv/*",
+        "*://*.retrocrush.tv/*",
+        "*://*.hulu.com/*"
+      ],
+      "js": ["content/detector.js"],
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js"
+  }
+}
