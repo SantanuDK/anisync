@@ -1090,6 +1090,98 @@ body:not(.mylist-open) #view-mylist {
   align-self: center;
 }
 
+/* Search box: find a title on MyAnimeList and add it to one of your lists */
+.ml-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ml-search-icon {
+  position: absolute;
+  left: 11px;
+  width: 15px;
+  height: 15px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.ml-search-input {
+  width: 100%;
+  padding: 8px 32px 8px 33px;
+  font-size: 12px;
+  color: var(--text-primary);
+  background-color: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  transition: border-color 0.15s ease;
+}
+
+.ml-search-input::placeholder {
+  color: var(--text-muted);
+}
+
+.ml-search-input:hover {
+  border-color: rgba(99, 102, 241, 0.35);
+}
+
+.ml-search-input:focus {
+  outline: none;
+  border-color: var(--accent-primary);
+}
+
+.ml-search-input:focus + .ml-search-clear,
+.ml-search:focus-within .ml-search-icon {
+  color: var(--text-secondary);
+}
+
+.ml-search-clear {
+  position: absolute;
+  right: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ml-search-clear:hover {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* While searching, the results take the list's place */
+.mylist-view.searching .ml-filter,
+.mylist-view.searching #ml-items,
+.mylist-view.searching #ml-more,
+.mylist-view:not(.searching) #ml-results,
+.mylist-view:not(.searching) #ml-search-more {
+  display: none !important;
+}
+
+/* Old results stay visible, dimmed, until the new ones arrive */
+#ml-results.stale .ml-item {
+  opacity: 0.5;
+  transition: opacity 0.15s ease;
+}
+
+/* "+ Add" (not on your list yet): outlined, so it doesn't read as a status */
+.list-status-btn.add {
+  color: #C7D2FE;
+  background: transparent;
+  border-color: rgba(99, 102, 241, 0.6);
+}
+
+.list-status-btn.add:hover {
+  background: rgba(99, 102, 241, 0.16);
+}
+
 /* ----- Polish ----- */
 /* Even spacing between the cards of the main page */
 #view-logged-in {

@@ -686,6 +686,37 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        // My List → search box: find any title on MAL, to add it to one of the lists
+        case 'SEARCH_MAL': {
+          const { kind, query, offset } = message.data || {};
+          const k = kind === 'manga' ? 'manga' : 'anime';
+          const q = String(query || '').replace(/\s+/g, ' ').trim();
+          // MAL refuses shorter searches
+          if (q.length < 3) throw new Error('Type at least 3 letters to search');
+          const data = await malClient.searchTitles(k, q, Math.max(0, parseInt(offset, 10) || 0), 15);
+          const items = (data.data || []).map(({ node = {} }) => {
+            const ls = node.my_list_status || null;
+            return {
+              id: node.id,
+              title: node.alternative_titles?.en?.trim() || node.title || `#${node.id}`,
+              mainTitle: node.title || '',
+              picture: node.main_picture?.medium || null,
+              mediaType: node.media_type || '',
+              total: (k === 'manga' ? node.num_chapters : node.num_episodes) || 0,
+              // finished_airing / currently_airing / not_yet_aired (manga: currently_publishing, ...)
+              release: node.status || '',
+              year: node.start_season?.year || parseInt(node.start_date, 10) || 0,
+              onList: !!ls?.status,
+              status: ls?.status || null,
+              progress: (k === 'manga' ? ls?.num_chapters_read : ls?.num_episodes_watched) || 0,
+              score: ls?.score || 0,
+              repeating: ls?.is_rewatching === true || ls?.is_rereading === true
+            };
+          }).filter(item => item.id > 0);
+          sendResponse({ success: true, items, hasMore: !!data.paging?.next });
+          break;
+        }
+
         case 'GET_LIST_STATUS': {
           const { kind, malId } = message.data || {};
           const k = kind === 'manga' ? 'manga' : 'anime';

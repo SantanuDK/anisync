@@ -43,6 +43,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   const mlMore = document.getElementById('ml-more');
   const myListToastBox = document.getElementById('mylist-toast');
   const myListToastText = document.getElementById('mylist-toast-text');
+  const viewMyList = document.getElementById('view-mylist');
+  const mlSearchInput = document.getElementById('ml-search-input');
+  const mlSearchClear = document.getElementById('ml-search-clear');
+  const mlResults = document.getElementById('ml-results');
+  const mlSearchMore = document.getElementById('ml-search-more');
 
   const listStatusWrap = document.getElementById('list-status-wrap');
   const btnListStatus = document.getElementById('btn-list-status');
@@ -460,12 +465,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // ---------- My List page (list icon in the header) ----------
 
-  const myList = { kind: 'anime', status: 'watching', items: [], hasMore: false, loading: false, error: null, seq: 0 };
+  // dirty: a search result was changed, so the list under the search box may be out of date
+  const myList = { kind: 'anime', status: 'watching', items: [], hasMore: false, loading: false, error: null, seq: 0, dirty: false };
   const myListToast = makeToast(myListToastBox, myListToastText);
 
   // The status filter: our own button + menu (the browser's <select> list looked out of place)
   function fillStatusSelect() {
     mlStatusText.textContent = statusLabel(myList.kind, myList.status, false);
+    mlSearchInput.placeholder = `Search ${myList.kind} to add to your list…`;
+  }
+
+  // Closes the open status menu if it belongs to this part of the page
+  function closeMenuIn(container) {
+    if (openMenu && container.contains(openMenu.menu)) closeListMenu();
   }
 
   async function loadMyList(more = false) {
@@ -484,7 +496,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       });
       if (seq !== myList.seq) return;
       if (!res?.success) throw new Error(res?.error || 'Could not load your list');
-      myList.items = more ? myList.items.concat(res.items) : res.items;
+      const items = res.items.map(item => ({ ...item, onList: true }));
+      myList.items = more ? myList.items.concat(items) : items;
       myList.hasMore = !!res.hasMore;
     } catch (err) {
       if (seq !== myList.seq) return;
@@ -495,103 +508,17 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function renderMyList() {
-    closeListMenu();
+    closeMenuIn(mlItems);
     mlItems.innerHTML = '';
     const unit = myList.kind === 'manga' ? 'CH' : 'EP';
-
-    for (const item of myList.items) {
-      const row = document.createElement('div');
-      row.className = 'ml-item' + (item.removed ? ' removed' : '');
-
-      const img = document.createElement('img');
-      img.className = 'ml-thumb';
-      img.loading = 'lazy';
-      img.alt = '';
-      img.src = item.picture || chrome.runtime.getURL('icons/icon48.png');
-
-      const info = document.createElement('div');
-      info.className = 'ml-info';
-      const title = document.createElement('a');
-      title.className = 'ml-title';
-      title.href = `https://myanimelist.net/${myList.kind}/${item.id}`;
-      title.target = '_blank';
-      title.rel = 'noopener';
-      title.textContent = item.title;
-      title.title = item.mainTitle && item.mainTitle !== item.title ? `${item.title}\n${item.mainTitle}` : item.title;
-      const meta = document.createElement('div');
-      meta.className = 'ml-meta';
-      meta.textContent = `${unit} ${item.progress} / ${item.total || '?'}${item.score ? ` · ★ ${item.score}` : ''}`;
-      info.append(title, meta);
-      // Progress bar only when the total is known (airing shows often have none yet)
-      if (item.total > 0) {
-        const bar = document.createElement('div');
-        bar.className = 'ml-progress';
-        const fill = document.createElement('span');
-        fill.style.width = `${Math.min(100, Math.round((item.progress / item.total) * 100))}%`;
-        bar.appendChild(fill);
-        info.appendChild(bar);
-      }
-      row.append(img, info);
-
-      if (item.removed) {
-        const box = document.createElement('div');
-        box.className = 'ml-removed';
-        box.textContent = 'Removed';
-        if (item.canUndo) {
-          const undo = document.createElement('button');
-          undo.type = 'button';
-          undo.className = 'link-btn';
-          undo.textContent = 'Undo';
-          undo.disabled = !!item.busy;
-          undo.addEventListener('click', () => changeMyListItem(item, 'UNDO_REMOVE', {}, () => myListToast.show(`Restored ${item.title}`)));
-          box.appendChild(undo);
-        }
-        row.appendChild(box);
-      } else {
-        const wrap = document.createElement('div');
-        wrap.className = 'list-status-wrap';
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.setAttribute('aria-haspopup', 'menu');
-        btn.setAttribute('aria-expanded', 'false');
-        btn.disabled = !!item.busy;
-        const text = statusLabel(myList.kind, item.status, item.repeating);
-        // Same status as the filter above: no need to repeat it on every row, just the arrow.
-        // A changed status (e.g. "Dropped") still shows, so it's clear what moved.
-        const compact = !item.busy && item.status === myList.status && !item.repeating;
-        btn.className = 'list-status-btn' + (compact ? ' compact' : '');
-        btn.title = `Change status (now: ${text})`;
-        btn.setAttribute('aria-label', btn.title);
-        const caret = document.createElement('span');
-        caret.className = 'list-status-caret';
-        if (compact) {
-          btn.append(caret);
-        } else {
-          const label = document.createElement('span');
-          label.textContent = item.busy ? 'Saving…' : text;
-          btn.append(label, caret);
-        }
-        const menu = document.createElement('div');
-        menu.className = 'list-status-menu hidden';
-        menu.setAttribute('role', 'menu');
-        btn.addEventListener('click', () => {
-          if (openMenu?.menu === menu) return closeListMenu();
-          showStatusMenu(btn, menu, {
-            kind: myList.kind,
-            current: item.status,
-            canRemove: true,
-            onPick: (status, text) => changeMyListItem(item, 'SET_LIST_STATUS', { status }, () => {
-              if (status === 'completed' && item.total) item.progress = item.total;
-              myListToast.show(`${item.title}: ${text}`);
-            }),
-            onRemove: () => changeMyListItem(item, 'REMOVE_FROM_LIST', {}, () => myListToast.show(`Removed ${item.title} from your list`))
-          });
-        });
-        wrap.append(btn, menu);
-        row.appendChild(wrap);
-      }
-      mlItems.appendChild(row);
-    }
+    const ctx = {
+      kind: myList.kind,
+      showProgress: true,
+      // The filter's status needs no label on every row
+      compactStatus: myList.status,
+      meta: (item) => `${unit} ${item.progress} / ${item.total || '?'}${item.score ? ` · ★ ${item.score}` : ''}`
+    };
+    for (const item of myList.items) mlItems.appendChild(buildTitleRow(item, ctx));
 
     if (myList.loading || myList.error || myList.items.length === 0) {
       const note = document.createElement('div');
@@ -605,25 +532,289 @@ document.addEventListener('DOMContentLoaded', async () => {
     mlMore.classList.toggle('hidden', myList.loading || !myList.hasMore);
   }
 
-  async function changeMyListItem(item, type, extra, done) {
+  // ---------- Title rows (My List and the search results) ----------
+  //
+  // ctx: { kind, meta(item) → the details line, showProgress, compactStatus (a status shown
+  // as just the arrow: My List's filter), canAdd (search results: titles that aren't on
+  // the list get "+ Add"), onChange(item) (after MyAnimeList accepted a change) }
+
+  function buildTitleRow(item, ctx) {
+    // Search results that were removed and can't be undone just offer "+ Add" again
+    const removedView = !!item.removed && (item.canUndo || !ctx.canAdd);
+    const row = document.createElement('div');
+    row.className = 'ml-item' + (removedView ? ' removed' : '');
+    item.row = row;
+
+    const img = document.createElement('img');
+    img.className = 'ml-thumb';
+    img.loading = 'lazy';
+    img.alt = '';
+    img.src = item.picture || chrome.runtime.getURL('icons/icon48.png');
+
+    const info = document.createElement('div');
+    info.className = 'ml-info';
+    const title = document.createElement('a');
+    title.className = 'ml-title';
+    title.href = `https://myanimelist.net/${ctx.kind}/${item.id}`;
+    title.target = '_blank';
+    title.rel = 'noopener';
+    title.textContent = item.title;
+    title.title = item.mainTitle && item.mainTitle !== item.title ? `${item.title}\n${item.mainTitle}` : item.title;
+    const meta = document.createElement('div');
+    meta.className = 'ml-meta';
+    meta.textContent = ctx.meta(item);
+    info.append(title, meta);
+    // Progress bar only when the total is known (airing shows often have none yet)
+    if (ctx.showProgress && item.total > 0) {
+      const bar = document.createElement('div');
+      bar.className = 'ml-progress';
+      const fill = document.createElement('span');
+      fill.style.width = `${Math.min(100, Math.round((item.progress / item.total) * 100))}%`;
+      bar.appendChild(fill);
+      info.appendChild(bar);
+    }
+    row.append(img, info, removedView ? buildRemovedBox(item, ctx) : buildStatusButton(item, ctx));
+    return row;
+  }
+
+  function buildRemovedBox(item, ctx) {
+    const box = document.createElement('div');
+    box.className = 'ml-removed';
+    box.textContent = 'Removed';
+    if (item.canUndo) {
+      const undo = document.createElement('button');
+      undo.type = 'button';
+      undo.className = 'link-btn';
+      undo.textContent = 'Undo';
+      undo.disabled = !!item.busy;
+      undo.addEventListener('click', () => changeTitle(item, ctx, 'UNDO_REMOVE', {}, () => myListToast.show(`Restored ${item.title}`)));
+      box.appendChild(undo);
+    }
+    return box;
+  }
+
+  // The status button (on the list) or "+ Add" (not on it); both open the status menu
+  function buildStatusButton(item, ctx) {
+    const onList = !!item.onList && !item.removed;
+    const wrap = document.createElement('div');
+    wrap.className = 'list-status-wrap';
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+    btn.disabled = !!item.busy;
+    const text = onList ? statusLabel(ctx.kind, item.status, item.repeating) : '';
+    // Same status as My List's filter: no need to repeat it on every row, just the arrow.
+    // A changed status (e.g. "Dropped") still shows, so it's clear what moved.
+    const compact = onList && !item.busy && item.status === ctx.compactStatus && !item.repeating;
+    btn.className = 'list-status-btn' + (compact ? ' compact' : '') + (onList ? '' : ' add');
+    btn.title = onList ? `Change status (now: ${text})` : 'Add to one of your lists';
+    btn.setAttribute('aria-label', btn.title);
+    const caret = document.createElement('span');
+    caret.className = 'list-status-caret';
+    if (compact) {
+      btn.append(caret);
+    } else {
+      const label = document.createElement('span');
+      label.textContent = item.busy ? 'Saving…' : onList ? text : '+ Add';
+      btn.append(label, caret);
+    }
+    const menu = document.createElement('div');
+    menu.className = 'list-status-menu hidden';
+    menu.setAttribute('role', 'menu');
+    btn.addEventListener('click', () => {
+      if (openMenu?.menu === menu) return closeListMenu();
+      showStatusMenu(btn, menu, {
+        kind: ctx.kind,
+        current: onList ? item.status : null,
+        canRemove: onList,
+        onPick: (status, label) => changeTitle(item, ctx, 'SET_LIST_STATUS', { status }, () => {
+          if (status === 'completed' && item.total) item.progress = item.total;
+          myListToast.show(onList ? `${item.title}: ${label}` : `Added ${item.title} to ${label}`);
+        }),
+        onRemove: () => changeTitle(item, ctx, 'REMOVE_FROM_LIST', {}, () => myListToast.show(`Removed ${item.title} from your list`))
+      });
+    });
+    wrap.append(btn, menu);
+    return wrap;
+  }
+
+  // Runs one list change for a row; MyAnimeList's reply becomes the row's new state
+  async function changeTitle(item, ctx, type, extra, done) {
     item.busy = true;
-    renderMyList();
+    refreshRow(item, ctx);
     try {
-      const res = await chrome.runtime.sendMessage({ type, data: { kind: myList.kind, malId: item.id, ...extra } });
+      const res = await chrome.runtime.sendMessage({ type, data: { kind: ctx.kind, malId: item.id, ...extra } });
       if (!res?.success) throw new Error(res?.error || 'MyAnimeList did not accept the change');
-      item.removed = !res.onList;
+      item.onList = !!res.onList;
+      item.removed = !!res.removed;
       item.canUndo = !!res.canUndo;
       if (res.onList) {
         item.status = res.status;
         item.repeating = res.repeating;
       }
+      ctx.onChange?.(item);
       done(res);
     } catch (err) {
       myListToast.show(err.message || 'Something went wrong', { error: true, ms: 6000 });
     }
     item.busy = false;
-    renderMyList();
+    refreshRow(item, ctx);
   }
+
+  // Redraws one row in place, so a menu open on another row stays open
+  function refreshRow(item, ctx) {
+    const old = item.row;
+    if (!old?.isConnected) return; // the list was redrawn or left in the meantime
+    if (openMenu && old.contains(openMenu.menu)) closeListMenu();
+    old.replaceWith(buildTitleRow(item, ctx));
+  }
+
+  // ---------- Search box (My List): add any anime / manga to one of your lists ----------
+
+  const MIN_SEARCH = 3; // MyAnimeList refuses shorter searches
+  // more: loading the next page of the same search
+  const search = { query: '', kind: 'anime', items: [], hasMore: false, loading: false, more: false, error: null, seq: 0, timer: null };
+
+  const MEDIA_LABELS = {
+    tv: 'TV', ova: 'OVA', ona: 'ONA', movie: 'Movie', special: 'Special', tv_special: 'TV Special', music: 'Music', cm: 'CM', pv: 'PV',
+    manga: 'Manga', manhwa: 'Manhwa', manhua: 'Manhua', novel: 'Novel', light_novel: 'Light Novel', one_shot: 'One-shot', doujinshi: 'Doujinshi', oel: 'OEL'
+  };
+  const RELEASE_LABELS = {
+    currently_airing: 'Airing', not_yet_aired: 'Upcoming',
+    currently_publishing: 'Publishing', not_yet_published: 'Upcoming', on_hiatus: 'On hiatus', discontinued: 'Discontinued'
+  };
+
+  // What tells similar titles apart: "TV · 24 eps · 2023", "Movie · 2016", "Manga · Publishing · 1997"
+  function searchMeta(item, kind) {
+    const parts = [];
+    if (MEDIA_LABELS[item.mediaType]) parts.push(MEDIA_LABELS[item.mediaType]);
+    if (item.total > 0 && !(item.mediaType === 'movie' && item.total === 1)) {
+      parts.push(kind === 'manga' ? `${item.total} ch` : `${item.total} ep${item.total === 1 ? '' : 's'}`);
+    }
+    if (RELEASE_LABELS[item.release]) parts.push(RELEASE_LABELS[item.release]);
+    if (item.year) parts.push(String(item.year));
+    return parts.join(' · ');
+  }
+
+  // Back to the list: empty box, no results, and the list reloaded if a result changed it
+  function clearSearch({ reload = true } = {}) {
+    clearTimeout(search.timer);
+    search.seq++; // answers still on their way no longer count
+    Object.assign(search, { query: '', items: [], hasMore: false, loading: false, more: false, error: null });
+    mlSearchInput.value = '';
+    mlSearchClear.classList.add('hidden');
+    closeMenuIn(mlResults);
+    mlResults.innerHTML = '';
+    viewMyList.classList.remove('searching');
+    if (myList.dirty) {
+      myList.dirty = false;
+      if (reload) loadMyList();
+    }
+  }
+
+  // Typing searches once the user pauses; Enter (now) searches straight away
+  function onSearchInput({ now = false } = {}) {
+    const q = mlSearchInput.value.replace(/\s+/g, ' ').trim();
+    mlSearchClear.classList.toggle('hidden', !mlSearchInput.value);
+    if (!q) return clearSearch();
+    viewMyList.classList.add('searching');
+    const kindChanged = search.kind !== myList.kind;
+    if (q === search.query && !kindChanged && !now) return;
+    clearTimeout(search.timer);
+    search.seq++;
+    search.query = q;
+    search.kind = myList.kind;
+    search.error = null;
+    search.more = false;
+    // The old results stay (dimmed) until the new ones arrive, unless they no longer apply
+    if (q.length < MIN_SEARCH || kindChanged) {
+      search.items = [];
+      search.hasMore = false;
+    }
+    search.loading = q.length >= MIN_SEARCH;
+    renderSearch();
+    if (search.loading) search.timer = setTimeout(() => runSearch(), now ? 0 : 350);
+  }
+
+  async function runSearch(more = false) {
+    clearTimeout(search.timer);
+    if (search.query.length < MIN_SEARCH) return;
+    const seq = ++search.seq;
+    search.loading = true;
+    search.more = more;
+    search.error = null;
+    renderSearch();
+    try {
+      const res = await chrome.runtime.sendMessage({
+        type: 'SEARCH_MAL',
+        data: { kind: search.kind, query: search.query, offset: more ? search.items.length : 0 }
+      });
+      if (seq !== search.seq) return;
+      if (!res?.success) throw new Error(res?.error || 'Search failed');
+      if (more) {
+        const seen = new Set(search.items.map(i => i.id));
+        search.items = search.items.concat(res.items.filter(i => !seen.has(i.id)));
+      } else {
+        search.items = res.items;
+      }
+      search.hasMore = !!res.hasMore;
+    } catch (err) {
+      if (seq !== search.seq) return;
+      if (!more) search.items = [];
+      search.error = err.message || 'Search failed';
+    }
+    search.loading = false;
+    search.more = false;
+    renderSearch();
+  }
+
+  function renderSearch() {
+    closeMenuIn(mlResults);
+    mlResults.innerHTML = '';
+    const kind = search.kind;
+    const ctx = {
+      kind,
+      canAdd: true,
+      showProgress: false,
+      compactStatus: null,
+      meta: (item) => searchMeta(item, kind),
+      onChange: () => { myList.dirty = true; }
+    };
+    for (const item of search.items) mlResults.appendChild(buildTitleRow(item, ctx));
+    mlResults.classList.toggle('stale', search.loading && !search.more && search.items.length > 0);
+
+    const note = search.query.length < MIN_SEARCH ? `Type at least ${MIN_SEARCH} letters to search MyAnimeList.`
+      : search.error ? search.error
+      : search.loading ? (search.more ? 'Loading more…' : search.items.length ? '' : 'Searching MyAnimeList…')
+      : search.items.length ? ''
+      : `No ${kind} found for “${search.query}”.`;
+    if (note) {
+      const el = document.createElement('div');
+      el.className = search.error ? 'error-msg' : 'empty-state-sm';
+      el.textContent = note;
+      mlResults.appendChild(el);
+    }
+    mlSearchMore.classList.toggle('hidden', search.loading || !search.hasMore);
+  }
+
+  mlSearchInput.addEventListener('input', () => onSearchInput());
+  mlSearchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      onSearchInput({ now: true });
+    } else if (e.key === 'Escape' && mlSearchInput.value && !openMenu) {
+      // First Escape empties the box (an open menu closes first, on the page's own handler)
+      e.preventDefault();
+      e.stopPropagation();
+      clearSearch();
+    }
+  });
+  mlSearchClear.addEventListener('click', () => {
+    clearSearch();
+    mlSearchInput.focus();
+  });
+  mlSearchMore.addEventListener('click', () => runSearch(true));
 
   document.querySelectorAll('.ml-kind-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
@@ -633,7 +824,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       document.querySelectorAll('.ml-kind-btn').forEach(b => b.classList.toggle('active', b === btn));
       fillStatusSelect();
       myListToast.hide();
+      myList.dirty = false;
       loadMyList();
+      // Searching: the same words, now for manga (or anime)
+      if (viewMyList.classList.contains('searching')) onSearchInput();
     });
   });
   mlStatus.addEventListener('click', () => {
@@ -867,7 +1061,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     body.classList.toggle('mylist-open', page === 'mylist');
     btnSettings.title = page === 'settings' ? 'Close settings' : 'Settings';
     btnMyList.title = page === 'mylist' ? 'Close My List' : 'My List';
-    if (page === 'mylist' && !wasMyList) loadMyList();
+    if (page === 'mylist' && !wasMyList) {
+      // Always opens on the list, with an empty search box
+      clearSearch({ reload: false });
+      loadMyList();
+    }
     if (page === 'main' && wasMyList) {
       // The list may have changed on My List: read the session's status again
       listState = null;

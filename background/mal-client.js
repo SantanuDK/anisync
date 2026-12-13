@@ -627,6 +627,36 @@ class MalClient {
     return await res.json();
   }
 
+  // The popup's search box (My List): titles matching what the user typed, each with the
+  // user's own list entry (my_list_status), so titles already on the list show it.
+  // nsfw=true for the same reason as above: MAL hides ecchi titles otherwise.
+  async searchTitles(kind, query, offset = 0, limit = 15) {
+    const token = await this.getValidAccessToken();
+    if (!token) throw new Error('Not authenticated');
+
+    const k = kind === 'manga' ? 'manga' : 'anime';
+    // MAL refuses searches over 64 characters: cut a long (pasted) title at a word
+    let q = String(query || '').replace(/\s+/g, ' ').trim();
+    if (q.length > 64) {
+      const space = q.lastIndexOf(' ', 64);
+      q = (space >= 3 ? q.slice(0, space) : q.slice(0, 64)).trim();
+    }
+    const params = new URLSearchParams({
+      limit: String(limit),
+      offset: String(offset),
+      nsfw: 'true',
+      fields: k === 'manga'
+        ? 'alternative_titles,main_picture,media_type,num_chapters,status,start_date,my_list_status'
+        : 'alternative_titles,main_picture,media_type,num_episodes,status,start_season,start_date,my_list_status'
+    });
+    const res = await fetch(`${MAL_CONFIG.API_BASE}/${k}?q=${encodeURIComponent(q)}&${params}`, {
+      headers: { 'Authorization': `Bearer ${token}` }
+    });
+    if (res.status === 400) throw new Error('MyAnimeList can\'t search for that. Try other words.');
+    if (!res.ok) throw new Error(`Search on MyAnimeList failed (${res.status})`);
+    return await res.json();
+  }
+
   // Take an anime or manga off the user's list. Not on the list (404) counts as done.
   async deleteListStatus(kind, id) {
     const token = await this.getValidAccessToken();

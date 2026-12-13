@@ -15,6 +15,7 @@
   - Live episode progress bar and a **Force Sync Now** button.
   - Change your MyAnimeList status (Watching, Completed, On-Hold, Dropped, Plan to Watch) or remove the title from your list, right from the Current Session card.
   - **My List** page (list icon in the header): your anime or manga list by status, most recently updated first, where you can change the status of any title or remove it.
+  - **Add any title** from the search box at the top of My List: type at least 3 letters, then **+ Add** puts the anime (or manga, on the Manga tab) straight on Watching, Completed, On-Hold, Dropped or Plan to Watch. Titles already on your list show their status instead. Completed also sets the episode / chapter count to the total.
   - Recent sync history with links to the MAL entries.
   - Settings on their own page behind the ⚙ icon: watch threshold (50% - 95%), notifications and other options.
 - **📖 Manga Too**: chapters are tracked on manga readers you enable.
@@ -60,7 +61,8 @@ One rule for every length, from 2-minute shorts to 2-hour movies:
 2. **Where does the ending start?** From [AniSkip](https://aniskip.com) community timestamps when available, otherwise estimated from the length (≈70 s for shorts, ≈2.5 min for TV, up to 10 min for movies).
 3. **Sync** at whichever comes first: your threshold (default 80%) or a few seconds before the ending starts (3% of the video, 5–15 s), so stopping as the credits begin still counts — never before half the video.
 4. **Moved on early?** Going from episode N to N+1 of the same show after watching at least half of N also counts.
-5. **Movies:** pages without an episode number sync as episode 1 when MyAnimeList says it's a movie (or a single-episode special) and the length matches.
+5. **Just started?** An episode only syncs after it has played for at least 20 seconds on the page. When a site switches episodes without reloading, the previous player's last moments (its ending, or "video ended") don't count for the new episode.
+6. **Movies:** pages without an episode number sync as episode 1 when MyAnimeList says it's a movie (or a single-episode special) and the length matches.
 
 If MyAnimeList can't be reached, simpler fixed rules are used as a fallback.
 

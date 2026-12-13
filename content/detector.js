@@ -21,6 +21,10 @@
   const STATUS_THROTTLE_MS = 3000;
   const IFRAME_THROTTLE_MS = 2000;
   const SYNC_RETRY_MS = 60 * 1000;
+  // An episode syncs only after this much of it was actually played on the page
+  const MIN_PLAYED_SECONDS = 20;
+  // How long after an in-page episode switch the old player's reports are ignored
+  const OLD_VIDEO_GUARD_MS = 30 * 1000;
 
   // ---------- Extension reloaded / updated ----------
   //
@@ -378,6 +382,7 @@
         syncState = 'idle';
         retryAt = 0;
         resetPlan();
+        startEpisode(meta);
       } else if (meta.malId && currentMeta.malId !== meta.malId) {
         // Same episode, but the MAL ID only appeared now: many sites load the episode
         // list (which carries data-mal) after the page. Plan again with the exact entry,
@@ -395,6 +400,53 @@
     let planState = 'none'; // none | pending | ready | unavailable
     let planKey = '';
     let lastProgress = null;
+    let lastProgressAt = 0;
+
+    // ----- Switching episodes without a page load -----
+    //
+    // Many sites change the episode in place. For a moment after the page shows ep N+1,
+    // the old player still reports ep N's position (its ending, or its "ended" event),
+    // and that position is near the end: credited to ep N+1 it would sync an episode
+    // that was only just started. So after a switch, reports that carry on from where
+    // the old video was are ignored, and an episode only syncs after it has actually
+    // been played for a little while on this page.
+    let trackedEpisode = null; // the episode lastProgress / played belong to
+    let played = 0;            // seconds of normal playback seen for it
+    let oldVideo = null;       // { episode, currentTime, duration, at, since }: the previous episode's video
+
+    function startEpisode(meta) {
+      if (meta.episode === trackedEpisode) return; // same episode, only the title text changed
+      if (lastProgress && trackedEpisode != null) {
+        const now = Date.now();
+        oldVideo = {
+          episode: trackedEpisode,
+          currentTime: lastProgress.currentTime,
+          duration: lastProgress.duration,
+          at: lastProgressAt,
+          since: now
+        };
+      }
+      // Back on the episode that video belongs to: it's this episode's own video
+      if (oldVideo && oldVideo.episode === meta.episode) oldVideo = null;
+      trackedEpisode = meta.episode;
+      lastProgress = null;
+      played = 0;
+    }
+
+    // Does this report come from the previous episode's video, still running?
+    function fromOldVideo(progress, now) {
+      if (!oldVideo) return false;
+      // Old players are gone within seconds; anything still going after this is what the
+      // user is watching now
+      if (now - oldVideo.since > OLD_VIDEO_GUARD_MS) return false;
+      if (Math.abs(progress.duration - oldVideo.duration) > 5) return false;
+      // A new video doesn't end seconds after it appeared
+      if (progress.isFinished) return true;
+      // Carrying on from where the old video was (at up to 2x speed)
+      const elapsed = Math.max(0, (now - oldVideo.at) / 1000);
+      return progress.currentTime >= oldVideo.currentTime - 2 &&
+        progress.currentTime <= oldVideo.currentTime + elapsed * 2 + 5;
+    }
 
     function resetPlan() {
       plan = null;
@@ -434,11 +486,32 @@
     function handleProgress(progress) {
       if (orphaned) return;
       const { percentage, currentTime, duration, isFinished } = progress;
+      const now = Date.now();
       // A different video (next episode): re-read the page now instead of waiting for the
-      // 2.5s refresh, so the new video's progress isn't credited to the old episode
-      const videoChanged = !!lastProgress && Math.abs(lastProgress.duration - duration) > 5;
-      lastProgress = progress;
+      // 2.5s refresh, so the new video's progress isn't credited to the old episode.
+      // Episodes often have the same length, so a jump back to near the start counts too.
+      const sameLength = !!lastProgress && Math.abs(lastProgress.duration - duration) <= 5;
+      const videoChanged = !!lastProgress &&
+        (!sameLength || (!isFinished && currentTime < lastProgress.currentTime - 30));
       const meta = currentMeta && !videoChanged ? currentMeta : refreshMeta();
+
+      // Leftovers from the previous episode's player: not this episode's progress
+      if (oldVideo) {
+        if (fromOldVideo(progress, now)) {
+          oldVideo.currentTime = currentTime;
+          oldVideo.at = now;
+          return;
+        }
+        oldVideo = null;
+      }
+
+      // Count normal playback (small forward steps; seeks and "ended" don't count)
+      if (lastProgress && Math.abs(lastProgress.duration - duration) <= 5) {
+        const step = currentTime - lastProgress.currentTime;
+        if (!isFinished && step > 0 && step <= 10) played += step;
+      }
+      lastProgress = progress;
+      lastProgressAt = now;
       if (!meta) return;
 
       // A page without an episode number only matters for movie-length videos
@@ -455,7 +528,6 @@
         : planState === 'unavailable' && !titleOnly && isEpisodeLength(duration);
       const episode = ready && plan.eligible ? plan.episode : meta.episode;
 
-      const now = Date.now();
       const showStatus = !titleOnly || (ready && plan.eligible);
       if (showStatus && (isFinished || now - lastStatusSent >= STATUS_THROTTLE_MS)) {
         lastStatusSent = now;
@@ -485,6 +557,8 @@
       if (syncState !== 'idle' || now < retryAt) return;
       if (planState === 'pending') return; // decide once the plan arrives
       if (!eligible) return;
+      // Only after this episode has really been played here for a bit
+      if (played < MIN_PLAYED_SECONDS) return;
 
       let due;
       if (ready) {
