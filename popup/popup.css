@@ -1267,11 +1267,16 @@ body:not(.mylist-open) #view-mylist {
   flex: 1 0 auto;
 }
 
+/* The count sits in one pill between the two buttons; + is the main action (accent) */
 .progress-stepper {
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  padding: 2px;
   flex-shrink: 0;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.55);
+  box-shadow: inset 0 0 0 1px var(--border);
   transition: opacity 0.15s ease;
 }
 
@@ -1286,35 +1291,61 @@ body:not(.mylist-open) #view-mylist {
   width: 22px;
   height: 22px;
   padding: 0;
+  border: none;
   border-radius: 50%;
-  border: 1px solid var(--border);
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.07);
   color: var(--text-secondary);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease, transform 0.1s ease;
 }
 
-.step-btn:hover:not(:disabled) {
+.step-btn svg {
+  width: 10px;
+  height: 10px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+}
+
+.step-btn.step-plus {
+  background: linear-gradient(135deg, #818CF8 0%, var(--accent-primary) 100%);
+  color: #fff;
+  box-shadow: 0 2px 8px var(--accent-glow);
+}
+
+.step-btn.step-minus:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.14);
   color: var(--text-primary);
-  background: rgba(99, 102, 241, 0.22);
-  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.step-btn.step-plus:hover:not(:disabled) {
+  background: linear-gradient(135deg, #A5B4FC 0%, #818CF8 100%);
+  box-shadow: 0 2px 12px rgba(99, 102, 241, 0.55);
+}
+
+.step-btn:active:not(:disabled) {
+  transform: scale(0.88);
+}
+
+.step-btn:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
 }
 
 .step-btn:disabled {
-  opacity: 0.35;
+  opacity: 0.3;
   cursor: default;
+  box-shadow: none;
 }
 
 .step-value {
   min-width: 52px;
-  padding: 2px 4px;
+  padding: 2px 5px;
   border: none;
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   background: none;
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: 11px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -1335,7 +1366,7 @@ body:not(.mylist-open) #view-mylist {
   width: 52px;
   padding: 1px 4px;
   border: 1px solid rgba(99, 102, 241, 0.6);
-  border-radius: var(--radius-sm);
+  border-radius: 999px;
   background: var(--bg-primary);
   color: var(--text-primary);
   font-size: 11px;
@@ -1351,6 +1382,11 @@ body:not(.mylist-open) #view-mylist {
 
 .session-actions .btn-sm {
   padding: 0 10px;
+}
+
+.session-progress .progress-stepper {
+  gap: 1px;
+  padding: 1px;
 }
 
 .session-progress .step-btn {
@@ -1386,7 +1422,11 @@ body:not(.mylist-open) #view-mylist {
 .ml-meta .step-btn {
   width: 18px;
   height: 18px;
-  font-size: 12px;
+}
+
+.ml-meta .step-btn svg {
+  width: 8px;
+  height: 8px;
 }
 
 .ml-meta .step-value,

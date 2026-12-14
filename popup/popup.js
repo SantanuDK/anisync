@@ -501,18 +501,25 @@ document.addEventListener('DOMContentLoaded', async () => {
     entry.hooks = hooks;
     const wrap = document.createElement('div');
     wrap.className = 'progress-stepper';
-    const makeBtn = (text, label) => {
+    // Drawn icons (crisp at any size, unlike the − / + characters of the font)
+    const makeBtn = (kind, label) => {
       const b = document.createElement('button');
       b.type = 'button';
-      b.className = 'step-btn';
-      b.textContent = text;
+      b.className = `step-btn step-${kind}`;
       b.title = label;
       b.setAttribute('aria-label', label);
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 12 12');
+      svg.setAttribute('aria-hidden', 'true');
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('d', kind === 'plus' ? 'M6 2.5v7M2.5 6h7' : 'M2.5 6h7');
+      svg.append(path);
+      b.append(svg);
       return b;
     };
     const unit = unitName(entry.kind, 1);
-    const minus = makeBtn('−', `One ${unit} less`);
-    const plus = makeBtn('+', `One ${unit} more`);
+    const minus = makeBtn('minus', `One ${unit} less`);
+    const plus = makeBtn('plus', `One ${unit} more`);
     const value = document.createElement('button');
     value.type = 'button';
     value.className = 'step-value';
