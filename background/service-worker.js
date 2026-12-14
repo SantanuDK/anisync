@@ -89,14 +89,47 @@ async function readListStatus(kind, id) {
   return { total: numEpisodes, listStatus };
 }
 
-function listStatusForPopup(listStatus, removed = false) {
-  if (!listStatus?.status) return { onList: false, status: null, repeating: false, removed };
+// total: the episode / chapter count, when the caller knows it (0 = MAL has none yet)
+function listStatusForPopup(listStatus, removed = false, kind = 'anime', total = null) {
+  const extra = Number.isInteger(total) && total >= 0 ? { total } : {};
+  if (!listStatus?.status) return { onList: false, status: null, repeating: false, removed, ...extra };
+  const progress = kind === 'manga' ? listStatus.num_chapters_read : listStatus.num_episodes_watched;
   return {
     onList: true,
     status: listStatus.status,
     repeating: listStatus.is_rewatching === true || listStatus.is_rereading === true,
-    removed: false
+    removed: false,
+    progress: Number.isInteger(progress) ? progress : 0,
+    ...extra
   };
+}
+
+// ---------- "Already synced up to N" markers ----------
+// Keyed by the title the site shows ("last_sync_<title>", manga: "last_sync_manga_<title>"),
+// so a re-sent episode doesn't cost a MAL request. The value remembers which MAL entry it
+// is for ({ n, id }); markers from before v1.5.0 are a bare number.
+const ANIME_MARKER_PREFIX = 'last_sync_';
+const MANGA_MARKER_PREFIX = 'last_sync_manga_';
+
+function markerNumber(value) {
+  if (typeof value === 'number') return value;
+  return value && typeof value.n === 'number' ? value.n : 0;
+}
+
+// The user changed the count by hand (popup −/+): the markers for that entry no longer
+// match MAL, and a marker above the new count would block the next real sync. Removing
+// them is always safe: the next sync then checks MAL's own count. Old markers don't
+// say which entry they belong to, so those go too.
+async function forgetSyncMarkers(kind, id) {
+  const all = await chrome.storage.local.get(null);
+  const keys = Object.keys(all).filter((key) => {
+    const isManga = key.startsWith(MANGA_MARKER_PREFIX);
+    const ofKind = kind === 'manga' ? isManga : key.startsWith(ANIME_MARKER_PREFIX) && !isManga;
+    if (!ofKind) return false;
+    const v = all[key];
+    return typeof v === 'number' || Number(v?.id) === Number(id);
+  });
+  if (keys.length) await chrome.storage.local.remove(keys);
 }
 const USER_SITES_SCRIPT_ID = 'anisync-user-sites';
 
@@ -722,9 +755,35 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const k = kind === 'manga' ? 'manga' : 'anime';
           const id = parseInt(malId, 10);
           if (!(id > 0)) throw new Error('Missing MyAnimeList ID');
-          const { listStatus } = await readListStatus(k, id);
+          const { listStatus, total } = await readListStatus(k, id);
           const removed = !listStatus?.status && await isRemovedEntry(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(listStatus, removed) });
+          sendResponse({ success: true, ...listStatusForPopup(listStatus, removed, k, total || 0) });
+          break;
+        }
+
+        // Popup −/+ (or a typed number): set how many episodes / chapters are done
+        case 'SET_PROGRESS': {
+          const { kind, malId, progress } = message.data || {};
+          const k = kind === 'manga' ? 'manga' : 'anime';
+          const id = parseInt(malId, 10);
+          // Only a real number: Number(null) / Number('') would be 0 and wipe the count
+          const n = typeof progress === 'number' ? progress : NaN;
+          if (!(id > 0) || !Number.isInteger(n) || n < 0 || n > 99999) throw new Error('Invalid episode count');
+
+          const { total, listStatus } = await readListStatus(k, id);
+          const unit = k === 'manga' ? 'chapters' : 'episodes';
+          if (!listStatus?.status) throw new Error('Add it to your list first');
+          if (listStatus.status === 'completed') throw new Error(`It's Completed: change its status first to edit the ${unit}`);
+          if (total > 0 && n > total) throw new Error(`It has only ${total} ${unit}`);
+
+          const fields = { [k === 'manga' ? 'num_chapters_read' : 'num_watched_episodes']: n };
+          // Like MAL: starting a planned title moves it to Watching / Reading
+          const planned = k === 'manga' ? 'plan_to_read' : 'plan_to_watch';
+          if (n > 0 && listStatus.status === planned) fields.status = k === 'manga' ? 'reading' : 'watching';
+
+          const result = await malClient.patchListStatus(k, id, fields);
+          await forgetSyncMarkers(k, id);
+          sendResponse({ success: true, ...listStatusForPopup(result, false, k, total || 0) });
           break;
         }
 
@@ -738,15 +797,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (!(id > 0) || !allowed.includes(status)) throw new Error('Invalid list status');
 
           const fields = { status };
+          let total = null;
           if (status === 'completed') {
             // MAL doesn't fill in the count by itself: "Completed, 5/12" otherwise
-            const { total } = await readListStatus(k, id);
+            ({ total } = await readListStatus(k, id));
             if (total > 0) fields[k === 'manga' ? 'num_chapters_read' : 'num_watched_episodes'] = total;
           }
           const result = await malClient.patchListStatus(k, id, fields);
           // Picking a status puts a removed entry back under auto-sync
           await forgetRemovedEntry(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(result) });
+          sendResponse({ success: true, ...listStatusForPopup(result, false, k, total) });
           break;
         }
 
@@ -773,8 +833,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           // The "already synced up to N" marker no longer matches the list: if the user
           // adds it back, the next episode / chapter must reach MAL again
           const title = (message.data?.title || '').toLowerCase().trim();
-          if (title) await chrome.storage.local.remove(`${k === 'manga' ? 'last_sync_manga_' : 'last_sync_'}${title}`);
-          sendResponse({ success: true, ...listStatusForPopup(null, true), canUndo: !!snapshot });
+          if (title) await chrome.storage.local.remove(`${k === 'manga' ? MANGA_MARKER_PREFIX : ANIME_MARKER_PREFIX}${title}`);
+          await forgetSyncMarkers(k, id);
+          sendResponse({ success: true, ...listStatusForPopup(null, true, k), canUndo: !!snapshot });
           break;
         }
 
@@ -795,7 +856,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             result = await malClient.patchListStatus(k, id, listStatusToFields(k, snapshot, false));
           }
           await forgetRemovedEntry(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(result) });
+          sendResponse({ success: true, ...listStatusForPopup(result, false, k) });
           break;
         }
 
@@ -1013,8 +1074,8 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
   const { settings } = await chrome.storage.local.get('settings');
   const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
 
-  const syncLockKey = `last_sync_${animeTitle.toLowerCase().trim()}`;
-  const { [syncLockKey]: lastSyncedEpisode } = await chrome.storage.local.get(syncLockKey);
+  const syncLockKey = `${ANIME_MARKER_PREFIX}${animeTitle.toLowerCase().trim()}`;
+  const lastSyncedEpisode = markerNumber((await chrome.storage.local.get(syncLockKey))[syncLockKey]);
   // With rewatch tracking on, a completed show must still reach MAL (to mark the rewatch)
   if (!s.trackRewatches && lastSyncedEpisode && lastSyncedEpisode >= ep) {
     return { success: true, alreadySynced: true, message: `Episode ${ep} already synced.` };
@@ -1042,14 +1103,14 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
 
   const currentMALWatched = listStatus?.num_episodes_watched || 0;
   if (currentMALWatched >= ep) {
-    await chrome.storage.local.set({ [syncLockKey]: currentMALWatched });
+    await chrome.storage.local.set({ [syncLockKey]: { n: currentMALWatched, id: anime.id } });
     return { success: true, alreadySynced: true, message: `MAL is already at episode ${currentMALWatched}.` };
   }
 
   const status = decideStatus(listStatus, ep, totalEpisodes, s.autoUpdateStatus !== false);
 
   const updateResult = await malClient.updateWatchProgress(anime.id, ep, status);
-  await chrome.storage.local.set({ [syncLockKey]: ep });
+  await chrome.storage.local.set({ [syncLockKey]: { n: ep, id: anime.id } });
 
   const recent_syncs = await getRecentSyncs();
   const syncRecord = {
@@ -1178,8 +1239,8 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
   const ch = Math.floor(Number(chapterNumber));
   if (!mangaTitle || !(ch >= 1)) return { success: false, error: 'Invalid title or chapter number' };
 
-  const syncLockKey = `last_sync_manga_${mangaTitle.toLowerCase().trim()}`;
-  const { [syncLockKey]: lastSyncedChapter } = await chrome.storage.local.get(syncLockKey);
+  const syncLockKey = `${MANGA_MARKER_PREFIX}${mangaTitle.toLowerCase().trim()}`;
+  const lastSyncedChapter = markerNumber((await chrome.storage.local.get(syncLockKey))[syncLockKey]);
   if (!s.trackRewatches && lastSyncedChapter && lastSyncedChapter >= ch) {
     return { success: true, alreadySynced: true, message: `Chapter ${ch} already synced.` };
   }
@@ -1203,13 +1264,13 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
 
   const currentRead = listStatus?.num_chapters_read || 0;
   if (currentRead >= ch) {
-    await chrome.storage.local.set({ [syncLockKey]: currentRead });
+    await chrome.storage.local.set({ [syncLockKey]: { n: currentRead, id: manga.id } });
     return { success: true, alreadySynced: true, message: `MAL is already at chapter ${currentRead}.` };
   }
 
   const status = decideStatus(listStatus, ch, totalChapters, s.autoUpdateStatus !== false, 'reading');
   const updateResult = await malClient.updateReadProgress(manga.id, ch, status);
-  await chrome.storage.local.set({ [syncLockKey]: ch });
+  await chrome.storage.local.set({ [syncLockKey]: { n: ch, id: manga.id } });
 
   const recent_syncs = await getRecentSyncs();
   const syncRecord = {

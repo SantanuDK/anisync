@@ -283,6 +283,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     listStatusWrap.classList.toggle('hidden', !key);
     if (!key) {
       closeSessionMenu();
+      sessionProgressBox.classList.add('hidden');
       return;
     }
     if (!listState || listState.key !== key) {
@@ -299,6 +300,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       : st.error ? 'List status'
       : st.onList ? statusLabel(st.kind, st.status, st.repeating)
       : '+ Add to list';
+    renderSessionProgress();
   }
 
   async function loadListStatus(s) {
@@ -309,7 +311,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const res = await chrome.runtime.sendMessage({ type: 'GET_LIST_STATUS', data: { kind: s.kind, malId: s.listId } });
       if (!res?.success) throw new Error(res?.error || 'Could not read your list');
       if (listState.key !== key) return;
-      listState = { ...base, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed };
+      listState = { ...base, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed,
+        progress: res.progress ?? 0, total: res.total ?? 0 };
     } catch (err) {
       if (listState.key !== key) return;
       listState = { ...base, error: err.message || 'Could not read your list' };
@@ -399,21 +402,35 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
-  // A short message line with an optional Undo button
-  function makeToast(box, textEl, undoBtn = null) {
+  // A short message line with an optional action button (Undo, Mark completed, ...).
+  // action: { label, onClick }
+  function makeToast(box, textEl, actionBtn = null) {
     let timer = null;
+    let action = null;
     const hide = () => {
       clearTimeout(timer);
+      action = null;
       box.classList.add('hidden');
     };
-    const show = (text, { undo = false, error = false, ms = 4000 } = {}) => {
+    const show = (text, { action: act = null, error = false, ms = 4000 } = {}) => {
       clearTimeout(timer);
       textEl.textContent = text;
       box.classList.toggle('error', error);
-      if (undoBtn) undoBtn.classList.toggle('hidden', !undo);
+      action = act && actionBtn ? act : null;
+      if (actionBtn) {
+        actionBtn.textContent = action ? action.label : '';
+        actionBtn.classList.toggle('hidden', !action);
+      }
       box.classList.remove('hidden');
       timer = setTimeout(hide, ms);
     };
+    if (actionBtn) {
+      actionBtn.addEventListener('click', () => {
+        const run = action?.onClick;
+        hide();
+        if (run) run();
+      });
+    }
     return { show, hide };
   }
   const sessionToast = makeToast(listToast, listToastText, btnListUndo);
@@ -432,7 +449,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const res = await chrome.runtime.sendMessage({ type, data: { kind: st.kind, malId: st.malId, ...extra } });
       if (!res?.success) throw new Error(res?.error || 'MyAnimeList did not accept the change');
       if (listState.key !== key) return;
-      listState = { key, kind: st.kind, malId: st.malId, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed };
+      listState = { key, kind: st.kind, malId: st.malId, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed,
+        progress: res.progress ?? st.progress ?? 0, total: res.total || st.total || 0 };
       done(res);
     } catch (err) {
       if (listState.key !== key) return;
@@ -448,7 +466,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   function removeFromList() {
     changeList('REMOVE_FROM_LIST', { title: currentSession?.title || '' }, (res) =>
-      showToast('Removed from your list', { undo: !!res.canUndo, ms: 8000 }));
+      showToast('Removed from your list', {
+        action: res.canUndo ? { label: 'Undo', onClick: () => changeList('UNDO_REMOVE', {}, () => showToast('Restored on your list')) } : null,
+        ms: 8000
+      }));
   }
 
   btnListStatus.addEventListener('click', () => {
@@ -463,11 +484,249 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (e.key === 'Escape') closeListMenu();
   });
 
+  // ---------- Episodes / chapters done: −/+ like on MyAnimeList ----------
+  //
+  // Used on the Current Session card and on My List rows. An entry is the thing being
+  // counted: { kind, id, progress (shown), saved (what MAL has), total (0 = unknown),
+  // disabled, hooks }. hooks: changed(entry) redraws, saved(entry, res) after MAL
+  // accepted a count, failed(entry, err).
+  // Quick clicks (+ + +) are sent as one change once the clicking stops.
+
+  const PROGRESS_DELAY_MS = 600;
+  const pendingProgress = new Set(); // entries with a count not yet confirmed by MAL
+
+  const unitName = (kind, n = 2) => kind === 'manga' ? (n === 1 ? 'chapter' : 'chapters') : (n === 1 ? 'episode' : 'episodes');
+
+  function buildStepper(entry, hooks, prefix) {
+    entry.hooks = hooks;
+    const wrap = document.createElement('div');
+    wrap.className = 'progress-stepper';
+    const makeBtn = (text, label) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'step-btn';
+      b.textContent = text;
+      b.title = label;
+      b.setAttribute('aria-label', label);
+      return b;
+    };
+    const unit = unitName(entry.kind, 1);
+    const minus = makeBtn('−', `One ${unit} less`);
+    const plus = makeBtn('+', `One ${unit} more`);
+    const value = document.createElement('button');
+    value.type = 'button';
+    value.className = 'step-value';
+    value.title = `${entry.kind === 'manga' ? 'Chapters read' : 'Episodes watched'} on MyAnimeList (click to type a number)`;
+
+    const render = () => {
+      const off = !!entry.disabled;
+      value.textContent = `${prefix} ${entry.progress} / ${entry.total > 0 ? entry.total : '?'}`;
+      minus.disabled = off || entry.progress <= 0;
+      plus.disabled = off || (entry.total > 0 && entry.progress >= entry.total);
+      value.disabled = off;
+      wrap.classList.toggle('saving', !!entry.saving);
+    };
+    minus.addEventListener('click', () => stepProgress(entry, entry.progress - 1));
+    plus.addEventListener('click', () => stepProgress(entry, entry.progress + 1));
+    value.addEventListener('click', () => typeProgress(entry, value));
+    wrap.append(minus, value, plus);
+    entry.renderStepper = render;
+    render();
+    return wrap;
+  }
+
+  // Show the new count straight away; MAL gets it once the clicking stops (delay 0: now)
+  function stepProgress(entry, value, delay = PROGRESS_DELAY_MS) {
+    if (entry.disabled || !Number.isFinite(value)) return;
+    const max = entry.total > 0 ? entry.total : 99999;
+    const n = Math.max(0, Math.min(max, Math.round(value)));
+    if (n !== entry.progress) {
+      entry.progress = n;
+      entry.hooks.changed(entry);
+    }
+    clearTimeout(entry.timer);
+    entry.timer = null;
+    if (entry.progress === entry.saved && !entry.saving) {
+      pendingProgress.delete(entry);
+      return;
+    }
+    pendingProgress.add(entry);
+    entry.timer = setTimeout(() => saveProgress(entry), delay);
+  }
+
+  async function saveProgress(entry) {
+    clearTimeout(entry.timer);
+    entry.timer = null;
+    if (entry.saving) {
+      entry.again = true; // a newer count: send it when this one is done
+      return;
+    }
+    const value = entry.progress;
+    if (value === entry.saved) {
+      pendingProgress.delete(entry);
+      return;
+    }
+    entry.saving = true;
+    entry.hooks.changed(entry);
+    let res = null;
+    let error = null;
+    try {
+      res = await chrome.runtime.sendMessage({ type: 'SET_PROGRESS', data: { kind: entry.kind, malId: entry.id, progress: value } });
+      if (!res?.success) throw new Error(res?.error || 'MyAnimeList did not accept the change');
+    } catch (err) {
+      error = err;
+    }
+    entry.saving = false;
+
+    if (error) {
+      // Back to what MyAnimeList has (a click made meanwhile is dropped too)
+      clearTimeout(entry.timer);
+      entry.timer = null;
+      entry.again = false;
+      pendingProgress.delete(entry);
+      entry.progress = entry.saved;
+      entry.hooks.changed(entry);
+      entry.hooks.failed(entry, error);
+      return;
+    }
+
+    entry.saved = res.progress ?? value;
+    if (res.total > 0) entry.total = res.total;
+    if (entry.progress === value) entry.progress = entry.saved; // no newer click
+    if (entry.again) {
+      entry.again = false;
+      saveProgress(entry);
+    } else if (!entry.timer && entry.progress === entry.saved) {
+      pendingProgress.delete(entry);
+    }
+    entry.hooks.changed(entry);
+    entry.hooks.saved(entry, res);
+  }
+
+  // Click on the count: type a number instead (Enter or clicking away saves, Escape cancels)
+  function typeProgress(entry, valueBtn) {
+    if (entry.disabled || entry.editing) return;
+    entry.editing = true;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'step-input';
+    input.min = '0';
+    if (entry.total > 0) input.max = String(entry.total);
+    input.value = String(entry.progress);
+    input.setAttribute('aria-label', `${entry.kind === 'manga' ? 'Chapters read' : 'Episodes watched'}`);
+    valueBtn.replaceWith(input);
+    input.focus();
+    input.select();
+
+    let finished = false;
+    const finish = (commit) => {
+      if (finished) return;
+      finished = true;
+      entry.editing = false;
+      const text = input.value.trim();
+      input.replaceWith(valueBtn);
+      entry.renderStepper?.();
+      if (commit && /^\d+$/.test(text)) stepProgress(entry, parseInt(text, 10), 0);
+    };
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        finish(true);
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        finish(false);
+      }
+    });
+    input.addEventListener('blur', () => finish(true));
+  }
+
+  // Send every count still waiting (the popup is closing, or the list is reloading)
+  function flushProgress({ closing = false } = {}) {
+    for (const entry of pendingProgress) {
+      if (entry.progress === entry.saved && !entry.saving) {
+        pendingProgress.delete(entry);
+        continue;
+      }
+      if (!closing) {
+        if (!entry.saving) saveProgress(entry);
+        continue;
+      }
+      // The popup is going away: no time to wait for answers, just send the latest count
+      clearTimeout(entry.timer);
+      entry.timer = null;
+      chrome.runtime.sendMessage({ type: 'SET_PROGRESS', data: { kind: entry.kind, malId: entry.id, progress: entry.progress } }).catch(() => {});
+      entry.saved = entry.progress;
+      pendingProgress.delete(entry);
+    }
+  }
+  window.addEventListener('pagehide', () => flushProgress({ closing: true }));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushProgress({ closing: true });
+  });
+
+  // Every episode / chapter counted but not Completed yet: offer to complete it
+  function offerComplete(res, kind, toast, complete) {
+    if (!res.onList || res.status === 'completed' || !(res.total > 0) || res.progress !== res.total) return false;
+    toast.show(`All ${res.total} ${unitName(kind, res.total)} done. Mark it as Completed?`, {
+      action: { label: 'Mark completed', onClick: complete },
+      ms: 10000
+    });
+    return true;
+  }
+
+  // The session card and My List can show the same entry: keep the card in step
+  function syncSessionEntry(kind, id, res) {
+    if (!listState || listState.key !== `${kind}:${id}` || !res.onList) return;
+    listState = { ...listState, onList: true, status: res.status, repeating: res.repeating, removed: false,
+      progress: res.progress ?? listState.progress, total: res.total || listState.total };
+    renderListStatus();
+  }
+
+  // ----- On the Current Session card -----
+  const sessionProgressBox = document.getElementById('session-progress');
+  let sessionEntry = null;
+
+  const sessionHooks = {
+    changed: (entry) => entry.renderStepper?.(),
+    saved: (entry, res) => {
+      const before = listState?.key === entry.key ? listState.status : null;
+      if (listState?.key !== entry.key) return;
+      syncSessionEntry(entry.kind, entry.id, res);
+      updateSessionUI();
+      const offered = offerComplete(res, entry.kind, sessionToast, () => {
+        if (listState?.key === entry.key) setListStatus('completed', 'Completed');
+      });
+      if (!offered && before && res.status !== before) showToast(`Moved to ${statusLabel(entry.kind, res.status, res.repeating)}`);
+    },
+    failed: (entry, err) => {
+      if (listState?.key === entry.key) showToast(err.message || 'Could not save the count', { error: true, ms: 6000 });
+    }
+  };
+
+  function renderSessionProgress() {
+    const st = listState;
+    const show = !!st && !st.loading && !st.error && st.onList && st.status !== 'completed' && !st.repeating;
+    sessionProgressBox.classList.toggle('hidden', !show);
+    if (!show) return;
+    if (!sessionEntry || sessionEntry.key !== st.key) {
+      sessionEntry = { key: st.key, kind: st.kind, id: st.malId, progress: st.progress || 0, saved: st.progress || 0, total: st.total || 0 };
+      sessionProgressBox.innerHTML = '';
+      sessionProgressBox.appendChild(buildStepper(sessionEntry, sessionHooks, 'MAL'));
+    } else if (!sessionEntry.saving && !sessionEntry.timer && !sessionEntry.editing) {
+      // Nothing waiting here: follow MAL's count (it changes when an episode auto-syncs)
+      sessionEntry.progress = sessionEntry.saved = st.progress || 0;
+      sessionEntry.total = st.total || 0;
+    }
+    sessionEntry.disabled = !!st.busy;
+    sessionEntry.renderStepper();
+  }
+
   // ---------- My List page (list icon in the header) ----------
 
   // dirty: a search result was changed, so the list under the search box may be out of date
   const myList = { kind: 'anime', status: 'watching', items: [], hasMore: false, loading: false, error: null, seq: 0, dirty: false };
-  const myListToast = makeToast(myListToastBox, myListToastText);
+  const myListToast = makeToast(myListToastBox, myListToastText, document.getElementById('mylist-toast-action'));
 
   // The status filter: our own button + menu (the browser's <select> list looked out of place)
   function fillStatusSelect() {
@@ -481,6 +740,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   async function loadMyList(more = false) {
+    // Counts still waiting go to MAL first, so the fresh list doesn't show the old ones
+    if (!more) flushProgress();
     const seq = ++myList.seq;
     myList.loading = true;
     myList.error = null;
@@ -562,19 +823,68 @@ document.addEventListener('DOMContentLoaded', async () => {
     title.title = item.mainTitle && item.mainTitle !== item.title ? `${item.title}\n${item.mainTitle}` : item.title;
     const meta = document.createElement('div');
     meta.className = 'ml-meta';
-    meta.textContent = ctx.meta(item);
+    // −/+ for titles on the list that aren't Completed (a Completed count stays at the total)
+    const onList = !!item.onList && !item.removed;
+    const canStep = ctx.showProgress && onList && !removedView && item.status !== 'completed' && !item.repeating;
+    if (canStep) {
+      item.kind = ctx.kind;
+      if (item.saved == null) item.saved = item.progress;
+      item.disabled = !!item.busy;
+      meta.classList.add('has-stepper');
+      meta.appendChild(buildStepper(item, rowHooks(item, ctx), ctx.kind === 'manga' ? 'CH' : 'EP'));
+      if (item.score) {
+        const score = document.createElement('span');
+        score.textContent = `★ ${item.score}`;
+        meta.appendChild(score);
+      }
+    } else {
+      meta.textContent = ctx.meta(item);
+    }
     info.append(title, meta);
     // Progress bar only when the total is known (airing shows often have none yet)
+    item.barFill = null;
     if (ctx.showProgress && item.total > 0) {
       const bar = document.createElement('div');
       bar.className = 'ml-progress';
       const fill = document.createElement('span');
-      fill.style.width = `${Math.min(100, Math.round((item.progress / item.total) * 100))}%`;
       bar.appendChild(fill);
       info.appendChild(bar);
+      item.barFill = fill;
+      updateRowBar(item);
     }
     row.append(img, info, removedView ? buildRemovedBox(item, ctx) : buildStatusButton(item, ctx));
     return row;
+  }
+
+  function updateRowBar(item) {
+    if (item.barFill && item.total > 0) {
+      item.barFill.style.width = `${Math.min(100, Math.round((item.progress / item.total) * 100))}%`;
+    }
+  }
+
+  // What the −/+ on a My List row does around saving
+  function rowHooks(item, ctx) {
+    return {
+      changed: () => {
+        item.renderStepper?.();
+        updateRowBar(item);
+      },
+      saved: (entry, res) => {
+        const before = item.status;
+        item.onList = !!res.onList;
+        if (res.onList) {
+          item.status = res.status;
+          item.repeating = res.repeating;
+        }
+        if (res.total > 0) item.total = res.total;
+        syncSessionEntry(ctx.kind, item.id, res);
+        if (item.status !== before) refreshRow(item, ctx); // e.g. Plan to Watch → Watching
+        const offered = offerComplete(res, ctx.kind, myListToast, () =>
+          changeTitle(item, ctx, 'SET_LIST_STATUS', { status: 'completed' }, () => myListToast.show(`${item.title}: Completed`)));
+        if (!offered && item.status !== before) myListToast.show(`${item.title}: ${statusLabel(ctx.kind, item.status, item.repeating)}`);
+      },
+      failed: (entry, err) => myListToast.show(err.message || 'Could not save the count', { error: true, ms: 6000 })
+    };
   }
 
   function buildRemovedBox(item, ctx) {
@@ -629,7 +939,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         current: onList ? item.status : null,
         canRemove: onList,
         onPick: (status, label) => changeTitle(item, ctx, 'SET_LIST_STATUS', { status }, () => {
-          if (status === 'completed' && item.total) item.progress = item.total;
           myListToast.show(onList ? `${item.title}: ${label}` : `Added ${item.title} to ${label}`);
         }),
         onRemove: () => changeTitle(item, ctx, 'REMOVE_FROM_LIST', {}, () => myListToast.show(`Removed ${item.title} from your list`))
@@ -652,6 +961,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (res.onList) {
         item.status = res.status;
         item.repeating = res.repeating;
+        if (res.total > 0) item.total = res.total;
+        // MAL's count after the change (Completed fills in the total); a −/+ change
+        // still waiting to be sent keeps the number the user picked
+        if (Number.isInteger(res.progress) && !item.timer && !item.saving) {
+          item.progress = item.saved = res.progress;
+        }
+        syncSessionEntry(ctx.kind, item.id, res);
       }
       ctx.onChange?.(item);
       done(res);
@@ -846,11 +1162,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
   mlMore.addEventListener('click', () => loadMyList(true));
   fillStatusSelect();
-
-  btnListUndo.addEventListener('click', () => {
-    hideToast();
-    changeList('UNDO_REMOVE', {}, () => showToast('Restored on your list'));
-  });
 
   function renderRecentList(syncs) {
     if (!syncs || syncs.length === 0) {
@@ -1400,6 +1711,19 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Initial load
   init();
+
+  // An episode / chapter of the card's title just auto-synced: show MAL's new count
+  // (and status) on the card, unless a −/+ change of the user's is still on its way
+  chrome.storage.onChanged.addListener((changes) => {
+    const newest = changes.recent_syncs?.newValue?.[0];
+    const st = listState;
+    if (!newest || !st?.key || st.loading || st.busy || !currentSession) return;
+    if (Date.now() - (newest.syncedAt || 0) > 30 * 1000) return;
+    const id = st.kind === 'manga' ? (newest.kind === 'manga' ? newest.mangaId : null) : (newest.kind !== 'manga' ? newest.animeId : null);
+    if (Number(id) !== Number(st.malId)) return;
+    if (sessionEntry?.key === st.key && (sessionEntry.timer || sessionEntry.saving || sessionEntry.editing)) return;
+    loadListStatus(currentSession);
+  });
 
   // Poll for live playback changes while popup is open
   setInterval(async () => {

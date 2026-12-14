@@ -16,6 +16,7 @@
   - Change your MyAnimeList status (Watching, Completed, On-Hold, Dropped, Plan to Watch) or remove the title from your list, right from the Current Session card.
   - **My List** page (list icon in the header): your anime or manga list by status, most recently updated first, where you can change the status of any title or remove it.
   - **Add any title** from the search box at the top of My List: type at least 3 letters, then **+ Add** puts the anime (or manga, on the Manga tab) straight on Watching, Completed, On-Hold, Dropped or Plan to Watch. Titles already on your list show their status instead. Completed also sets the episode / chapter count to the total.
+  - **Episode count with − / +**, like on MyAnimeList: on the Current Session card and on every My List row. Quick clicks are saved as one change; click the number to type one (Enter saves, Escape cancels). Planned titles move to Watching / Reading with the first episode or chapter, and reaching the last one offers **Mark completed**. Completed titles keep their full count (change the status first to edit it). Lowering the count by hand never blocks a later auto-sync.
   - Recent sync history with links to the MAL entries.
   - Settings on their own page behind the ⚙ icon: watch threshold (50% - 95%), notifications and other options.
 - **📖 Manga Too**: chapters are tracked on manga readers you enable.

@@ -121,6 +121,8 @@
             </div>
             <div class="session-actions">
               <button id="btn-force-sync" class="btn btn-secondary btn-sm">Force Sync Now</button>
+              <!-- Episodes / chapters done on MyAnimeList: − / count / + -->
+              <div id="session-progress" class="session-progress hidden"></div>
               <div id="list-status-wrap" class="list-status-wrap hidden">
                 <button id="btn-list-status" class="list-status-btn" type="button" aria-haspopup="menu" aria-expanded="false" title="Your status on MyAnimeList">
                   <span id="list-status-text">…</span>
@@ -131,7 +133,7 @@
             </div>
             <div id="list-toast" class="list-toast hidden">
               <span id="list-toast-text"></span>
-              <button id="btn-list-undo" class="link-btn hidden" type="button">Undo</button>
+              <button id="btn-list-undo" class="link-btn hidden" type="button"></button>
             </div>
           </div>
         </div>
@@ -182,6 +184,7 @@
       </div>
       <div id="mylist-toast" class="list-toast hidden">
         <span id="mylist-toast-text"></span>
+        <button id="mylist-toast-action" class="link-btn hidden" type="button"></button>
       </div>
       <div id="ml-items" class="ml-items"></div>
       <button id="ml-more" class="btn btn-secondary btn-sm ml-more hidden" type="button">Load more</button>

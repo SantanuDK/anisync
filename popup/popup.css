@@ -1248,3 +1248,153 @@ body:not(.mylist-open) #view-mylist {
   border-radius: 2px;
   background: linear-gradient(90deg, var(--accent-primary), var(--success));
 }
+
+/* ----- Episodes / chapters done: − count + (Current Session card and My List) ----- */
+/* Long counts ("MAL 1100 / 1155") don't fit on one row: the status button then moves
+   to a second row, still on the right, instead of the buttons overlapping */
+.session-actions {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.session-actions > .list-status-wrap {
+  margin-left: auto;
+}
+
+.session-progress {
+  display: flex;
+  justify-content: center;
+  flex: 1 0 auto;
+}
+
+.progress-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease;
+}
+
+.progress-stepper.saving {
+  opacity: 0.65;
+}
+
+.step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-secondary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.step-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(99, 102, 241, 0.22);
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.step-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.step-value {
+  min-width: 52px;
+  padding: 2px 4px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: text;
+}
+
+.step-value:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.step-value:disabled {
+  cursor: default;
+}
+
+.step-input {
+  width: 52px;
+  padding: 1px 4px;
+  border: 1px solid rgba(99, 102, 241, 0.6);
+  border-radius: var(--radius-sm);
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+}
+
+/* Current Session card: tighter, so Force Sync, the count and the status fit one row */
+.session-actions {
+  gap: 6px;
+}
+
+.session-actions .btn-sm {
+  padding: 0 10px;
+}
+
+.session-progress .step-btn {
+  width: 20px;
+  height: 20px;
+}
+
+.session-progress .step-value {
+  min-width: 0;
+  padding: 2px 3px;
+}
+
+/* No up/down arrows in the number box (−/+ are right next to it) */
+.step-input {
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+
+.step-input::-webkit-inner-spin-button,
+.step-input::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* My List rows: a little smaller, next to the score */
+.ml-meta.has-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ml-meta .step-btn {
+  width: 18px;
+  height: 18px;
+  font-size: 12px;
+}
+
+.ml-meta .step-value,
+.ml-meta .step-input {
+  min-width: 0;
+  font-size: 10px;
+}
+
+.ml-meta .step-input {
+  width: 46px;
+}
