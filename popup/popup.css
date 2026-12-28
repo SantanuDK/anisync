@@ -632,6 +632,10 @@ input:checked + .toggle-slider:before {
   border-color: rgba(245, 158, 11, 0.4);
 }
 
+#no-answer .setting-desc {
+  color: var(--warning);
+}
+
 .warn-card.hidden,
 .site-row .hidden {
   display: none;

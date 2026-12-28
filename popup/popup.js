@@ -84,6 +84,43 @@ document.addEventListener('DOMContentLoaded', async () => {
   let copy = null;     // copying the list to AniList: its state (storage 'anilist_copy')
   let copySeen = null; // ...the result on screen, not shown again the next time
 
+  // ---------- No answer ----------
+  // When the background doesn't answer (it isn't running, or nothing comes back), the page says so on
+  // top. It must never look like "logged out", or like a list that is still loading.
+  const noAnswer = document.getElementById('no-answer');
+  const ASK_MS = 45 * 1000; // (longer than the background waits for MyAnimeList)
+  const FIRST_ANSWER_MS = 6 * 1000;
+  const silent = { background: false, storage: false };
+  function setSilent(what, yes) {
+    silent[what] = yes;
+    noAnswer.classList.toggle('hidden', !silent.background && !silent.storage);
+  }
+
+  async function within(ms, work) {
+    let timer;
+    try {
+      return await Promise.race([work(), new Promise((_, tooLate) => { timer = setTimeout(tooLate, ms); })]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  // Asks the background for something to show
+  async function ask(message) {
+    const res = await within(ASK_MS, () => chrome.runtime.sendMessage(message)).catch(() => null);
+    // (it may be there, but still waiting for MyAnimeList itself: then only this has no answer)
+    const there = res || await within(FIRST_ANSWER_MS, () => chrome.runtime.sendMessage({ type: 'GET_STATUS' })).catch(() => null);
+    setSilent('background', !there);
+    if (!res) throw new Error(''); // the callers have their own words for what is missing
+    if (malConnected && /^Not authenticated/.test(res.error || '')) {
+      // MyAnimeList has ended the login (the background has deleted it): this page still showed the account
+      renderLoggedOut();
+      authError.textContent = 'Your MyAnimeList login has ended. Please log in again.';
+      authError.classList.remove('hidden');
+    }
+    return res;
+  }
+
   // Initialize UI state. The popup is drawn straight from storage first: asking the
   // background worker means waiting for Chrome to wake it up when it's asleep, which
   // left the popup blank for a while. The worker's answer then refreshes it.
@@ -109,17 +146,28 @@ document.addEventListener('DOMContentLoaded', async () => {
     } catch (err) {
       console.warn('Could not read saved state:', err);
     }
-    try {
-      const res = await chrome.runtime.sendMessage({ type: 'GET_STATUS' });
-      renderAniList(res?.anilist);
-      if (res && res.isLoggedIn) {
-        renderLoggedIn(res.profile, res.currentPlayback, res.currentReading, res.recentSyncs, res.settings);
-      } else {
-        renderLoggedOut(res?.settings || null);
+    // This can come while the browser is still starting the background (right after an update, for
+    // example): asked again until it answers. Until then, what is saved stays on the page.
+    const late = setTimeout(() => {
+      console.warn('No answer from the background');
+      setSilent('background', true);
+      if (malConnected === null) renderLoggedOut(); // nothing saved could be read either
+    }, FIRST_ANSWER_MS);
+    for (let pause = 300; ; pause = Math.min(pause * 2, 3000)) {
+      const res = await within(ASK_MS, () => chrome.runtime.sendMessage({ type: 'GET_STATUS' })).catch(() => null);
+      if (res?.success) {
+        clearTimeout(late);
+        setSilent('background', false);
+        if (pause > 300) { // the other questions had no answer either
+          if (listState?.error) listState = null;
+          if (!siteStatus) initSite();
+        }
+        renderAniList(res.anilist);
+        if (res.isLoggedIn) renderLoggedIn(res.profile, res.currentPlayback, res.currentReading, res.recentSyncs, res.settings);
+        else renderLoggedOut(res.settings || null);
+        return;
       }
-    } catch (err) {
-      console.error('Failed to get status:', err);
-      renderLoggedOut();
+      await new Promise(r => setTimeout(r, pause));
     }
   }
 
@@ -338,7 +386,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const base = { key, kind: s.kind, malId: s.listId };
     listState = { ...base, loading: true };
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'GET_LIST_STATUS', data: { kind: s.kind, malId: s.listId } });
+      const res = await ask({ type: 'GET_LIST_STATUS', data: { kind: s.kind, malId: s.listId } });
       if (!res?.success) throw new Error(res?.error || 'Could not read your list');
       if (listState.key !== key) return;
       listState = { ...base, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed,
@@ -835,7 +883,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     const fromAniList = more ? null : loadAniListPart(myList.alSeq);
     try {
-      const res = await chrome.runtime.sendMessage({
+      const res = await ask({
         type: 'GET_MY_LIST',
         // (titles the user has moved to another list aren't on this one any more: the rest moved up)
         data: { kind: myList.kind, status: myList.status, offset: more ? myList.items.filter(i => i.onList && (i.status === myList.status || i.repeating)).length : 0 }
@@ -860,7 +908,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   async function loadAniListPart(seq) {
     let part;
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'GET_ANILIST_LIST', data: { kind: myList.kind, status: myList.status } });
+      const res = await ask({ type: 'GET_ANILIST_LIST', data: { kind: myList.kind, status: myList.status } });
       if (!res?.success) throw new Error(res?.error || 'Could not load AniList');
       // extra: MAL's list doesn't have it under this status
       const items = (res.items || []).map(i => ({ ...i, onList: true, locked: !!res.locked, extra: i.mal?.status !== myList.status }));
@@ -961,7 +1009,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (loading) {
       note('Loading your list…', 'empty-state-sm');
     } else if (error) {
-      note(error, 'error-msg', true);
+      const again = document.createElement('button');
+      again.type = 'button';
+      again.className = 'link-btn';
+      again.textContent = 'Try again';
+      again.addEventListener('click', () => loadMyList());
+      note(`${error.replace(/\.$/, '')}. `, 'error-msg', true).append(again);
     } else if (!rows.length) {
       const empty = note(`Nothing on your ${statusLabel(myList.kind, myList.status, false)} list${own ? ' on AniList' : myList.source === 'mal' ? ' on MyAnimeList' : ''}.`, 'empty-state-sm');
       const n = own && myList.al.counts?.mal;
@@ -1305,7 +1358,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     search.error = null;
     renderSearch();
     try {
-      const res = await chrome.runtime.sendMessage({
+      const res = await ask({
         type: 'SEARCH_MAL',
         data: { kind: search.kind, query: search.query, offset: more ? search.items.length : 0 }
       });
@@ -2236,9 +2289,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Poll for live playback changes while popup is open
   setInterval(async () => {
-    const { current_playback, current_reading } = await chrome.storage.local.get(['current_playback', 'current_reading']);
-    latestPlayback = current_playback || null;
-    latestReading = current_reading || null;
+    const saved = await within(5000, () => chrome.storage.local.get(['current_playback', 'current_reading'])).catch(() => null);
+    // Firefox on Android doesn't close this page when AniSync is replaced or removed (Mozilla bug
+    // 2015895), and then nothing works in it any more
+    setSilent('storage', !saved);
+    if (!saved) return;
+    latestPlayback = saved.current_playback || null;
+    latestReading = saved.current_reading || null;
     updateSessionUI();
   }, 3000);
 });

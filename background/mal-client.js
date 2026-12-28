@@ -27,6 +27,7 @@ const NOVEL_TYPES = ['light_novel', 'novel'];
 const NOVEL_PENALTY = 0.05;
 const SEARCH_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const LIST_STATUSES_TTL_MS = 60 * 1000;
+const MAL_READ_MS = 20 * 1000; // MyAnimeList sometimes takes a request and never answers
 const MIN_MATCH_SCORE = 0.6; // Dice similarity required to accept a search result
 // Lower bar when the site itself gave us the MAL ID: we only need to rule out an
 // unrelated show, and sites often use their own spelling of the title
@@ -608,6 +609,24 @@ class MalClient {
     return await res.json();
   }
 
+  // Reads something for the popup's lists, and gives up when no answer comes: { res, data }
+  async _read(path, token) {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), MAL_READ_MS);
+    try {
+      const res = await fetch(MAL_CONFIG.API_BASE + path, {
+        headers: { 'Authorization': `Bearer ${token}` },
+        signal: abort.signal
+      });
+      return { res, data: res.ok ? await res.json() : null };
+    } catch (_) {
+      throw new Error(abort.signal.aborted ? 'MyAnimeList isn\'t answering right now'
+        : 'Could not reach MyAnimeList. Check your internet connection');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   // One page of the user's own anime / manga list with one status, most recently
   // updated first (popup → My List). nsfw=true: MAL leaves adult titles out otherwise.
   async getUserList(kind, status, offset = 0, limit = 50) {
@@ -623,11 +642,9 @@ class MalClient {
       nsfw: 'true',
       fields: k === 'manga' ? 'list_status,num_chapters,alternative_titles' : 'list_status,num_episodes,alternative_titles'
     });
-    const res = await fetch(`${MAL_CONFIG.API_BASE}/users/@me/${k}list?${params}`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
+    const { res, data } = await this._read(`/users/@me/${k}list?${params}`, token);
     if (!res.ok) throw new Error(`Could not load your list from MyAnimeList (${res.status})`);
-    return await res.json();
+    return data;
   }
 
   // Everything on the user's list, whatever its status (one request per 1000 titles)
@@ -638,11 +655,8 @@ class MalClient {
       const token = await this.getValidAccessToken();
       if (!token) throw new Error('Not authenticated');
       const params = new URLSearchParams({ limit: '1000', offset: String(offset), nsfw: 'true', ...(fields && { fields }) });
-      const res = await fetch(`${MAL_CONFIG.API_BASE}/users/@me/${k}list?${params}`, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const { res, data } = await this._read(`/users/@me/${k}list?${params}`, token);
       if (!res.ok) throw new Error(`Could not load your list from MyAnimeList (${res.status})`);
-      const data = await res.json();
       all.push(...(data.data || []));
       if (!data.paging?.next) break;
     }
@@ -707,12 +721,10 @@ class MalClient {
         ? 'alternative_titles,main_picture,media_type,num_chapters,status,start_date,my_list_status'
         : 'alternative_titles,main_picture,media_type,num_episodes,status,start_season,start_date,my_list_status'
     });
-    const res = await fetch(`${MAL_CONFIG.API_BASE}/${k}?q=${encodeURIComponent(q)}&${params}`, {
-      headers: { 'Authorization': `Bearer ${token}` }
-    });
+    const { res, data } = await this._read(`/${k}?q=${encodeURIComponent(q)}&${params}`, token);
     if (res.status === 400) throw new Error('MyAnimeList can\'t search for that. Try other words.');
     if (!res.ok) throw new Error(`Search on MyAnimeList failed (${res.status})`);
-    return await res.json();
+    return data;
   }
 
   // Take an anime or manga off the user's list. Not on the list (404) counts as done.
