@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AniSync - Anime Tracker for MyAnimeList",
-  "version": "1.7.2",
+  "version": "1.7.3",
   "description": "Automatically detects the anime and episode you are watching on streaming sites and syncs your progress to MyAnimeList and AniList.",
   "icons": {
     "16": "icons/icon16.png",

@@ -210,7 +210,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       listId: reading.malId || null,
       malTitle: reading.malTitle || null,
       aniList: reading.aniList || null, // only AniList has this manga
-      notFound: reading.eligible === false && !reading.malTitle,
+      aniListRemoved: !!reading.aniListRemoved,
+      notFound: reading.eligible === false && !reading.malTitle && !/turned off/.test(reading.reason || ''),
       reason: reading.reason || null,
       updatedAt: reading.updatedAt
     } : null;
@@ -250,7 +251,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     matchText.textContent = session.malTitle
       ? `MAL: ${session.malTitle}`
       : session.aniList ? `AniList: ${session.aniList.title}`
-      : session.notFound ? 'Not found on MyAnimeList'
+      : session.notFound ? `Not found on MyAnimeList${aniList?.connected ? ' or AniList' : ''}`
       : 'Not matched on MyAnimeList yet';
     matchText.title = matchText.textContent;
 
@@ -259,6 +260,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const ls = listState && listState.key === sessionKey(session) ? listState : null;
     if (ls?.removed) {
       note = `Removed from your list: AniSync won't add it back this session. Pick a status to add it again.`;
+    } else if (session.aniListRemoved) {
+      note = 'Removed from your list: AniSync won\'t add it back this session. Press Force Sync Now to add it again.';
     } else if (session.reason) {
       note = `Not syncing: ${session.reason}.`;
     } else if (session.aniList) {
@@ -1445,6 +1448,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   function renderAniList(a) {
     aniList = a || null;
     renderAccounts();
+    if (currentSession?.notFound) updateSessionUI(); // names the lists that were searched
     if (!a?.configured) return;
     const known = a.connected || a.expired;
     const picture = known ? a.user?.picture : null;
@@ -1539,7 +1543,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const res = await chrome.runtime.sendMessage(session.kind === 'manga'
         ? {
           type: 'SYNC_CHAPTER',
-          data: { mangaTitle: session.title, chapterNumber: session.number, malId: session.malId }
+          data: { mangaTitle: session.title, chapterNumber: session.number, malId: session.malId, force: true }
         }
         : {
           type: 'SYNC_EPISODE',
@@ -1552,6 +1556,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnForceSync.textContent = 'Force Sync Now';
       } else if (res && res.success) {
         btnForceSync.textContent = 'Synced ✓';
+        if (latestReading?.aniListRemoved) {
+          latestReading = { ...latestReading, aniListRemoved: false };
+          updateSessionUI();
+        }
         setTimeout(() => {
           btnForceSync.disabled = false;
           btnForceSync.textContent = 'Force Sync Now';

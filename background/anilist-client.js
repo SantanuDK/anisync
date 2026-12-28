@@ -6,6 +6,7 @@
 //
 // Only manga MAL doesn't have (many Chinese / Korean ones) are found by title here
 // (findMissingManga) and saved on AniList alone. Their ID is written "al" + AniList's ID.
+// A manga both sites have, but AniList without its MAL ID, is found by name once (_findUnlinked).
 
 const ANILIST_CONFIG = {
   // Number from anilist.co/settings/developer. The app's Redirect URL must be REDIRECT_URL:
@@ -19,7 +20,11 @@ const ANILIST_CONFIG = {
 const ANILIST_AUTH_KEY = 'anilist_auth';       // { token, expiresAt, expired, user: { id, name, picture } }
 const ANILIST_LOGIN_KEY = 'anilist_login';     // { tabId, at } while a login tab is open
 const ANILIST_PENDING_KEY = 'anilist_pending'; // { 'anime:5': { job, at } }: changes AniList still has to get
-const ANILIST_SYNCED_KEY = 'anilist_synced';   // { 'anime:5': 10 }: auto-synced up to N (this browser session)
+const ANILIST_SYNCED_KEY = 'anilist_synced';   // { 'anime:5': { n, at } }: auto-synced up to N a moment ago
+// The same episode again within this time: AniList isn't asked. Not longer, the user may have
+// removed the title on anilist.co meanwhile
+const ANILIST_SYNCED_TTL_MS = 60 * 1000;
+const ANILIST_LINKS_KEY = 'anilist_links';     // { MAL manga ID: AniList ID }: AniList doesn't know the MAL ID
 const ANILIST_RETRY_ALARM = 'ANILIST_RETRY';
 const ANILIST_RETRY_MINUTES = 5;
 const ANILIST_LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -57,7 +62,7 @@ const ANILIST_SAVE = `mutation ($mediaId: Int, $status: MediaListStatus, $progre
 }`;
 
 const ANILIST_SEARCH = `query ($search: String) { Page(perPage: 15) { media(search: $search, type: MANGA) {
-  id idMal format chapters title { romaji english native } synonyms coverImage { medium } } } }`;
+  id idMal format chapters startDate { year } title { romaji english native } synonyms coverImage { medium } } } }`;
 
 const ANILIST_LIST = `query ($userId: Int, $type: MediaType) {
   MediaListCollection(userId: $userId, type: $type, forceSingleCompletedList: true) { lists { entries {
@@ -67,9 +72,10 @@ const ANILIST_LIST_TTL_MS = 60 * 1000;
 
 // retry: worth trying again later (no connection, AniList busy or down, login expired)
 class AniListError extends Error {
-  constructor(message, { retry = false } = {}) {
+  constructor(message, { retry = false, notFound = false } = {}) {
     super(message);
     this.retry = retry;
+    this.notFound = notFound;
   }
 }
 
@@ -221,7 +227,7 @@ class AniListClient {
       await this._expireLogin();
       throw new AniListError('AniList no longer accepts this login. Connect AniList again.', { retry: true });
     }
-    if (res.status === 404) throw new AniListError('AniList does not have this title');
+    if (res.status === 404) throw new AniListError('AniList does not have this title', { notFound: true });
     if (!res.ok || body?.errors?.length || !body?.data) {
       throw new AniListError(`AniList error ${res.status}${message ? `: ${message}` : ''}`, { retry: res.status >= 500 || !body });
     }
@@ -245,6 +251,7 @@ class AniListClient {
         names: [m.title?.english, m.title?.romaji, m.title?.native].filter(Boolean),
         otherNames: (m.synonyms || []).filter(Boolean),
         chapters: m.chapters || 0,
+        year: m.startDate?.year || null,
         image: m.coverImage?.medium || null
       }));
       hit = { found, cachedAt: Date.now() };
@@ -258,11 +265,55 @@ class AniListClient {
       .filter(m => (mainOnly ? m.main : m.any) >= ANILIST_SEARCH_MIN_SCORE)
       .sort((a, b) => b.main - a.main || b.any - a.any);
     if (!fits.length || (fits[1] && fits[1].main === fits[0].main && fits[1].any === fits[0].any)) return null;
-    return { id: fits[0].id, title: fits[0].title, chapters: fits[0].chapters, image: fits[0].image };
+    return { id: fits[0].id, title: fits[0].title, chapters: fits[0].chapters, year: fits[0].year || null, image: fits[0].image };
   }
 
-  // malId: a MAL ID, or "al123" for a title only AniList has
-  async _read(kind, malId, full = false) {
+  // AniList doesn't know this MAL ID: the same manga may be there without it. Only an entry
+  // with the same main name whose year and chapter count don't say otherwise. null = none.
+  async _findUnlinked(malId, chapter) {
+    const info = await malClient.getMangaInfo(malId).catch(() => {
+      throw new AniListError('Could not look this manga up on MyAnimeList', { retry: true });
+    });
+    if (/novel/.test(info.mediaType)) return null;
+    for (const name of new Set((info.names || []).slice(0, 2))) {
+      const m = await this.findMissingManga(name, chapter, { mainOnly: true });
+      if (!m) continue;
+      if (info.year && m.year && Math.abs(info.year - m.year) > 1) continue;
+      if (info.numChapters > 0 && m.chapters > 0 && Math.abs(info.numChapters - m.chapters) > Math.max(2, info.numChapters * 0.1)) continue;
+      return m.id;
+    }
+    return null;
+  }
+
+  async _setLink(malId, id) {
+    const links = await this._get(ANILIST_LINKS_KEY) || {};
+    if (id) links[malId] = id;
+    else delete links[malId];
+    await chrome.storage.local.set({ [ANILIST_LINKS_KEY]: links });
+  }
+
+  // malId: a MAL ID, or "al123" for a title only AniList has.
+  // find: may look for a manga by name (never for a removal, which can't be guesswork)
+  async _read(kind, malId, { full = false, find = false, n = 0 } = {}) {
+    if (kind !== 'manga' || !(malId > 0)) return this._readById(kind, malId, full);
+    const link = (await this._get(ANILIST_LINKS_KEY) || {})[malId];
+    try {
+      return await this._readById(kind, link ? `al${link}` : malId, full);
+    } catch (err) {
+      if (!err.notFound) throw err;
+      if (link) { // that AniList entry is gone
+        await this._setLink(malId, null);
+        return this._read(kind, malId, { full, find, n });
+      }
+      const id = find ? await this._findUnlinked(malId, n) : null;
+      if (!id) throw err;
+      const found = await this._readById(kind, `al${id}`, full);
+      await this._setLink(malId, id);
+      return found;
+    }
+  }
+
+  async _readById(kind, malId, full) {
     const own = /^al(\d+)$/.exec(String(malId));
     const by = own ? 'id' : 'idMal';
     const { Media } = await this._request(
@@ -285,12 +336,14 @@ class AniListClient {
 
     const lists = this._lists;
     const { MediaListCollection } = await this._request(ANILIST_LIST, { userId, type: kind === 'manga' ? 'MANGA' : 'ANIME' }, token);
+    const malIdOf = {}; // manga AniList has without their MAL ID
+    if (kind === 'manga') for (const [malId, id] of Object.entries(await this._get(ANILIST_LINKS_KEY) || {})) malIdOf[id] = Number(malId);
     const byId = new Map(); // a title in a custom list comes more than once
     for (const { status, progress, score, updatedAt, media } of (MediaListCollection?.lists || []).flatMap(l => l?.entries || [])) {
       if (!media?.id) continue;
       byId.set(media.id, {
         id: media.id,
-        malId: media.idMal || null,
+        malId: media.idMal || malIdOf[media.id] || null,
         title: media.title?.english || media.title?.romaji || media.title?.native || `#${media.id}`,
         mainTitle: media.title?.romaji || '',
         picture: media.coverImage?.medium || null,
@@ -333,7 +386,8 @@ class AniListClient {
 
   // Repeats a change on AniList. Never throws. null = AniList isn't connected;
   // { ok: true, ... } = done; { ok: false, waiting, error } = kept for later, or refused.
-  async mirror(kind, malId, job) {
+  // ask: a chapter was really saved just now, so AniList must be asked even if it was a moment ago
+  async mirror(kind, malId, { ask = false, ...job }) {
     if (!(malId > 0 || /^al\d+$/.test(malId)) || !(await this._get(ANILIST_AUTH_KEY))) return null;
     const key = `${kind}:${malId}`;
     const auto = job.type === 'progress';
@@ -341,7 +395,8 @@ class AniListClient {
       const pending = await this._get(ANILIST_PENDING_KEY) || {};
       const old = pending[key]?.job;
       const synced = (await recentStore.get(ANILIST_SYNCED_KEY))[ANILIST_SYNCED_KEY] || {};
-      if (auto && !old && synced[key] >= job.n) return { ok: true, already: true };
+      const last = synced[key];
+      if (auto && !ask && !old && last?.n >= job.n && Date.now() - last.at < ANILIST_SYNCED_TTL_MS) return { ok: true, already: true };
 
       // The newer change replaces a waiting one; a count set by hand must still win over
       // "only forward", so that is remembered
@@ -356,7 +411,7 @@ class AniListClient {
       chrome.alarms.create(ANILIST_RETRY_ALARM, { delayInMinutes: ANILIST_RETRY_MINUTES });
 
       const result = await this._attempt(kind, malId, key, next);
-      if (auto && result.ok) synced[key] = job.n;
+      if (auto && result.ok) synced[key] = { n: job.n, at: Date.now() };
       else delete synced[key];
       await recentStore.set({ [ANILIST_SYNCED_KEY]: synced });
       return result;
@@ -410,7 +465,9 @@ class AniListClient {
   }
 
   async _apply(kind, malId, job) {
-    const { mediaId, total: ownTotal, entry } = await this._read(kind, malId, job.type === 'remove');
+    const { mediaId, total: ownTotal, entry } = await this._read(kind, malId, {
+      full: job.type === 'remove', find: job.type !== 'remove', n: job.n || 0
+    });
     const total = ownTotal || job.total || 0;
     // AniList sometimes counts fewer episodes than MAL (e.g. a special left out)
     const n = ownTotal > 0 ? Math.min(job.n || 0, ownTotal) : job.n || 0;

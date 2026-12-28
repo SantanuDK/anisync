@@ -93,7 +93,7 @@ Turn it off with **Settings (⚙) → Track Manga**.
 - A title is only synced if a MyAnimeList result is a confident match; otherwise nothing is written. **Settings (⚙) → Wrong Title Matched? → Reset** clears saved automatic matches (matches you fixed by hand are kept).
 - **Recently Synced** only covers the current browser session (session storage, cleared when the browser closes).
 - The **Current Session** card shows the episode or chapter from the site in your active tab.
-- The button next to **Force Sync Now** shows and changes your status on MyAnimeList. **Completed** also sets the episode / chapter count to the total. **Remove from list** needs two taps and can be undone for a few seconds. A removed title isn't synced again for the rest of the browser session; picking a status for it turns syncing back on. Auto-sync moves Dropped / On-Hold / Plan to Watch back to Watching when you watch a new episode (turn off **Settings (⚙) → Update List Status** to keep your status as it is).
+- The button next to **Force Sync Now** shows and changes your status on MyAnimeList. **Completed** also sets the episode / chapter count to the total. **Remove from list** needs two taps and can be undone for a few seconds. A removed title isn't synced again for the rest of the browser session; picking a status for it turns syncing back on (for a manga that is only on AniList: **Force Sync Now**). A title you removed on the MyAnimeList or AniList website is saved again when you watch or read it again. Auto-sync moves Dropped / On-Hold / Plan to Watch back to Watching when you watch a new episode (turn off **Settings (⚙) → Update List Status** to keep your status as it is).
 
 ---
 

@@ -107,8 +107,8 @@ function listStatusForPopup(listStatus, removed = false, kind = 'anime', total =
 
 // ---------- "Already synced up to N" markers ----------
 // Keyed by the title the site shows ("last_sync_<title>", manga: "last_sync_manga_<title>"),
-// so a re-sent episode doesn't cost a MAL request. The value remembers which MAL entry it
-// is for ({ n, id }); markers from before v1.5.0 are a bare number.
+// so a re-sent episode doesn't have to be matched again. The value remembers which MAL entry
+// it is for ({ n, id }); markers from before v1.5.0 are a bare number.
 const ANIME_MARKER_PREFIX = 'last_sync_';
 const MANGA_MARKER_PREFIX = 'last_sync_manga_';
 
@@ -502,7 +502,7 @@ async function mirrorSync(kind, result) {
   const { aniList, ...rest } = result;
   await aniListClient.mirror(kind, m.id, m.phase
     ? { type: 'repeat', phase: m.phase, n: m.n, total: m.total }
-    : { type: 'progress', n: m.n, total: m.total, status: m.status, autoStatus: settings?.autoUpdateStatus !== false, ...m.dates });
+    : { type: 'progress', ask: !result.alreadySynced, n: m.n, total: m.total, status: m.status, autoStatus: settings?.autoUpdateStatus !== false, ...m.dates });
   return rest;
 }
 
@@ -807,8 +807,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'SYNC_CHAPTER': {
-          const { mangaTitle, chapterNumber, malId } = message.data || {};
-          sendResponse(await handleSyncChapter(mangaTitle, chapterNumber, malId));
+          const { mangaTitle, chapterNumber, malId, force } = message.data || {};
+          sendResponse(await handleSyncChapter(mangaTitle, chapterNumber, malId, force === true));
           break;
         }
 
@@ -1216,11 +1216,32 @@ function handleSyncEpisode(animeTitle, episodeNumber, malId = null) {
   return promise;
 }
 
-// MAL needs nothing (marker), but AniList may be behind. Old markers don't say which entry
+// Is episode / chapter n really on MAL, as the marker says? null = no: the user removed the title
+// or lowered its count on the website, so it has to be saved again. MAL needing nothing doesn't
+// mean AniList is up to date: { aniList } is what to tell it. Old markers don't say which entry
 // they are for, and a title removed this session stays removed.
-async function markerForAniList(kind, marker) {
-  if (!(marker?.id > 0) || await isRemovedEntry(kind, marker.id)) return null;
-  return { id: marker.id, n: marker.n };
+async function checkMarker(kind, marker, n) {
+  if (!(marker?.id > 0) || await isRemovedEntry(kind, marker.id)) return { aniList: null };
+  try {
+    const { total, listStatus } = await readListStatus(kind, marker.id);
+    const count = (kind === 'manga' ? listStatus?.num_chapters_read : listStatus?.num_episodes_watched) || 0;
+    if (!listStatus?.status || count < n) return null;
+    return { aniList: { id: marker.id, n: count, total: total || 0, status: listStatus.status } };
+  } catch (_) {
+    return { aniList: { id: marker.id, n: marker.n } }; // MAL can't be asked now: trust the marker
+  }
+}
+
+// Auto-sync leaves a title alone that was removed in AniSync: say so once per browser session
+async function skipRemoved(kind, id, title) {
+  const map = await getRemovedEntries();
+  const entry = map[`${kind}:${id}`];
+  if (entry && !entry.told) {
+    entry.told = true;
+    await recentStore.set({ removed_entries: map });
+    await showNotification('AniSync: Not Saved', `You removed ${title} from your list, so it isn't saved. Open AniSync to add it again.`);
+  }
+  return { success: true, alreadySynced: true, removed: true, message: `${title} was removed from your list this session, so it isn't synced.` };
 }
 
 // Decide which list status to send, or null to leave it unchanged.
@@ -1290,16 +1311,15 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
   const lastSyncedEpisode = markerNumber(marker);
   // With rewatch tracking on, a completed show must still reach MAL (to mark the rewatch)
   if (!s.trackRewatches && lastSyncedEpisode && lastSyncedEpisode >= ep) {
-    return { success: true, alreadySynced: true, message: `Episode ${ep} already synced.`, aniList: await markerForAniList('anime', marker) };
+    const there = await checkMarker('anime', marker, ep);
+    if (there) return { success: true, alreadySynced: true, message: `Episode ${ep} already synced.`, aniList: there.aniList };
   }
 
   const anime = await malClient.resolveAnime(animeTitle, malId);
   if (!anime) {
     return { success: false, error: `No confident match for "${animeTitle}" on MyAnimeList` };
   }
-  if (await isRemovedEntry('anime', anime.id)) {
-    return { success: true, alreadySynced: true, removed: true, message: `${anime.title} was removed from your list this session, so it isn't synced.` };
-  }
+  if (await isRemovedEntry('anime', anime.id)) return skipRemoved('anime', anime.id, anime.title);
 
   // Always read the live list status; the search cache may be days old
   const { numEpisodes, listStatus } = await malClient.getListStatus(anime.id);
@@ -1384,6 +1404,11 @@ async function findOnAniListInstead(title, chapter, { wrong, doubtful, byHand, l
   return aniListClient.findMissingManga(title, chapter, { mainOnly: !wrong });
 }
 
+// Which list doesn't have a manga, for a message (AniList is only looked at when connected)
+async function whoLacksIt() {
+  return (await aniListClient.getStatus()).connected ? "MyAnimeList and AniList don't seem to" : "MyAnimeList doesn't seem to";
+}
+
 async function buildMangaPlan(mangaTitle, chapterNumber, malId = null) {
   if (!mangaTitle) return { available: false, reason: 'missing data' };
   const { settings } = await chrome.storage.local.get('settings');
@@ -1405,7 +1430,7 @@ async function buildMangaPlan(mangaTitle, chapterNumber, malId = null) {
   const onAniList = (al) => ({ available: true, eligible: true, malId: null, malTitle: null, aniList: { id: al.id, title: al.title }, chapter });
   if (!manga) {
     return instead ? onAniList(instead)
-      : { available: true, eligible: false, reason: 'MyAnimeList doesn\'t seem to have this manga' };
+      : { available: true, eligible: false, reason: `${await whoLacksIt()} have this manga yet` };
   }
 
   if (!(chapter >= 1)) {
@@ -1419,7 +1444,7 @@ async function buildMangaPlan(mangaTitle, chapterNumber, malId = null) {
     return {
       available: true, eligible: false, malId: right ? manga.id : null, malTitle: right ? manga.title : null,
       reason: right ? `${manga.title} has only ${info.numChapters} chapters on MyAnimeList`
-        : `the closest title on MyAnimeList, "${manga.title}", has only ${info.numChapters} chapters, so it's another manga`
+        : `the closest title on MyAnimeList, "${manga.title}", has only ${info.numChapters} chapters, so it's another manga${(await aniListClient.getStatus()).connected ? ". AniList doesn't seem to have it either" : ''}`
     };
   }
   return {
@@ -1469,6 +1494,8 @@ async function saveReadingStatus(data) {
       malId: malId || (keep && prev.malId) || null,
       malTitle: malTitle || (keep && prev.malTitle) || null,
       aniList: aniList || (keep && prev.aniList) || null, // { id, title }: only AniList has it
+      // (the popup asks MAL about its own titles)
+      aniListRemoved: !!aniList && await isRemovedEntry('manga', `al${aniList.id}`),
       reason: reason || null,
       progress: Math.min(100, Math.max(0, Math.round(progress || 0))),
       maxProgress: Math.max(progress || 0, sameChapter ? (prev.maxProgress || 0) : 0),
@@ -1502,11 +1529,11 @@ async function saveReadingStatus(data) {
 // then finish in the wrong order, leaving MAL on the lower chapter
 let chapterQueue = Promise.resolve();
 
-function handleSyncChapter(mangaTitle, chapterNumber, malId = null) {
+function handleSyncChapter(mangaTitle, chapterNumber, malId = null, force = false) {
   const key = `manga#${(mangaTitle || '').toLowerCase().trim()}#${Math.floor(Number(chapterNumber))}`;
   if (inFlightSyncs.has(key)) return inFlightSyncs.get(key);
 
-  const saved = chapterQueue.then(() => doSyncChapter(mangaTitle, chapterNumber, malId));
+  const saved = chapterQueue.then(() => doSyncChapter(mangaTitle, chapterNumber, malId, force));
   chapterQueue = saved.catch(() => {});
   const promise = saved
     .then((result) => mirrorSync('manga', result))
@@ -1515,7 +1542,7 @@ function handleSyncChapter(mangaTitle, chapterNumber, malId = null) {
   return promise;
 }
 
-async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
+async function doSyncChapter(mangaTitle, chapterNumber, malId = null, force = false) {
   const token = await malClient.getValidAccessToken();
   if (!token) return { success: false, error: 'User is not logged in to MyAnimeList' };
 
@@ -1530,16 +1557,15 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
   const marker = (await chrome.storage.local.get(syncLockKey))[syncLockKey];
   const lastSyncedChapter = markerNumber(marker);
   if (!s.trackRewatches && lastSyncedChapter && lastSyncedChapter >= ch) {
-    return { success: true, alreadySynced: true, message: `Chapter ${ch} already synced.`, aniList: await markerForAniList('manga', marker) };
+    const there = await checkMarker('manga', marker, ch);
+    if (there) return { success: true, alreadySynced: true, message: `Chapter ${ch} already synced.`, aniList: there.aniList };
   }
 
   const manga = await malClient.resolveManga(mangaTitle, malId);
   const instead = await findOnAniListInstead(mangaTitle, ch, await checkMangaMatch(mangaTitle, malId, manga, ch));
-  if (instead) return saveOnAniListOnly(instead, ch, s);
-  if (!manga) return { success: false, error: `No confident match for "${mangaTitle}" on MyAnimeList` };
-  if (await isRemovedEntry('manga', manga.id)) {
-    return { success: true, alreadySynced: true, removed: true, message: `${manga.title} was removed from your list this session, so it isn't synced.` };
-  }
+  if (instead) return saveOnAniListOnly(instead, ch, s, force);
+  if (!manga) return { success: false, error: `${await whoLacksIt()} have "${mangaTitle}", so it can't be saved` };
+  if (await isRemovedEntry('manga', manga.id)) return skipRemoved('manga', manga.id, manga.title);
 
   // Always read the live list status; the search cache may be days old
   const { numChapters, listStatus } = await malClient.getMangaListStatus(manga.id);
@@ -1581,13 +1607,13 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
   return { success: true, manga, updateResult, aniList: { id: manga.id, n: ch, total: totalChapters, status: updateResult?.status || status || listStatus?.status, dates } };
 }
 
-// A manga MAL doesn't have: the chapter goes to AniList alone
-async function saveOnAniListOnly(entry, ch, s) {
-  if (await isRemovedEntry('manga', `al${entry.id}`)) {
-    return { success: true, alreadySynced: true, removed: true, message: `${entry.title} was removed from your list this session, so it isn't synced.` };
-  }
+// A manga MAL doesn't have: the chapter goes to AniList alone. force = the popup's Force Sync
+// Now: the only way to add such a manga again after removing it (it has no status button)
+async function saveOnAniListOnly(entry, ch, s, force) {
+  if (force) await forgetRemovedEntry('manga', `al${entry.id}`);
+  if (await isRemovedEntry('manga', `al${entry.id}`)) return skipRemoved('manga', `al${entry.id}`, entry.title);
   const saved = await aniListClient.mirror('manga', `al${entry.id}`, {
-    type: 'progress', n: ch, total: entry.chapters, status: null, autoStatus: s.autoUpdateStatus !== false,
+    type: 'progress', ask: true, n: ch, total: entry.chapters, status: null, autoStatus: s.autoUpdateStatus !== false,
     ...(s.fillDates !== false && ch === 1 && { startedOn: todayDate() }),
     ...(s.fillDates !== false && entry.chapters > 0 && ch >= entry.chapters && { finishedOn: todayDate() })
   });

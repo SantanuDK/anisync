@@ -735,14 +735,15 @@ class MalClient {
   async getMangaInfo(mangaId) {
     const key = `${MANGA_INFO_PREFIX}${mangaId}`;
     const cached = (await chrome.storage.local.get(key))[key];
-    if (cached && cached.info?.title && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
+    // (year: not in what versions before 1.7.3 remembered)
+    if (cached && cached.info?.title && cached.info.year !== undefined && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
       return cached.info;
     }
 
     const token = await this.getValidAccessToken();
     if (!token) throw new Error('Not authenticated');
 
-    const res = await fetch(`${MAL_CONFIG.API_BASE}/manga/${mangaId}?fields=num_chapters,num_volumes,media_type,main_picture,alternative_titles`, {
+    const res = await fetch(`${MAL_CONFIG.API_BASE}/manga/${mangaId}?fields=num_chapters,num_volumes,media_type,main_picture,alternative_titles,start_date`, {
       headers: { 'Authorization': `Bearer ${token}` }
     });
     if (!res.ok) throw new Error(`Failed to fetch manga info: ${res.status}`);
@@ -755,7 +756,8 @@ class MalClient {
       mainPicture: data.main_picture || null,
       numChapters: data.num_chapters || 0,
       numVolumes: data.num_volumes || 0,
-      mediaType: data.media_type || 'unknown'
+      mediaType: data.media_type || 'unknown',
+      year: parseInt(data.start_date, 10) || null
     };
     await chrome.storage.local.set({ [key]: { info, cachedAt: Date.now() } });
     return info;

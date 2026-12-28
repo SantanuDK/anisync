@@ -15,7 +15,7 @@ AniSync is a browser extension that keeps your anime and manga lists up to date 
 | Service | What is sent | Why |
 |---|---|---|
 | MyAnimeList | Titles of what you watch, read or search for; your progress, status and start / finish dates; your login token | To find the right title and update your list |
-| AniList (only if you connect it) | The same kind of changes; titles of manga MyAnimeList does not have; your login token | To keep your AniList up to date |
+| AniList (only if you connect it) | The same kind of changes; titles of manga it cannot match by MyAnimeList ID; your login token | To keep your AniList up to date |
 | AniSkip (can be turned off in Settings) | The anime's MyAnimeList ID, the episode number and the video length; no account information | To find where the ending starts |
 
 Cover and profile pictures are loaded from MyAnimeList's and AniList's servers. As with any website, these services can see your IP address when AniSync contacts them. Their own privacy policies apply to what they receive.
