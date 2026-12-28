@@ -32,7 +32,7 @@ How to Use:
 3. Open a supported streaming service (or enable AniSync on another site from the popup) and start watching! AniSync takes care of the rest.
 
 Privacy Notice:
-AniSync never collects, transmits, or sells your personal browsing data. Authentication tokens and user preferences are stored strictly inside your browser's local storage.
+The developer receives none of your data, and nothing is sold. AniSync sends what you watch and read only to the list accounts you connect (MyAnimeList and, if you want, AniList), plus the anime ID, episode number and video length to AniSkip, which you can turn off. Login tokens and settings stay in your browser.
 
 **Category** [REQUIRED]
 Fun
@@ -50,9 +50,10 @@ English
 | Asset | Dimensions | Status | Filename |
 |-------|-----------|--------|----------|
 | Store Icon [REQUIRED] | 128×128 PNG | ✅ Ready | `icons/icon128.png` |
-| Screenshot 1 [REQUIRED] | 1280×800 | ⬜ Not created | `screenshots/screenshot1.png` |
-| Screenshot 2 [RECOMMENDED] | 1280×800 | ⬜ Not created | `screenshots/screenshot2.png` |
-| Small Promo Tile [RECOMMENDED] | 440×280 | ⬜ Not created | `promo/small-tile.png` |
+| Screenshot 1 [REQUIRED] | 1280×800 | ✅ Ready | `screenshots/screenshot1.png` |
+| Screenshot 2 [RECOMMENDED] | 1280×800 | ✅ Ready | `screenshots/screenshot2.png` |
+| Screenshot 3 [RECOMMENDED] | 1280×800 | ✅ Ready | `screenshots/screenshot3.png` |
+| Small Promo Tile [RECOMMENDED] | 440×280 | ✅ Ready | `promo/small-tile.png` |
 
 ---
 
@@ -76,10 +77,13 @@ English
 
 ## Privacy & Data Use
 
+**Privacy Policy URL** [REQUIRED]
+https://github.com/SantanuDK/anisync/blob/main/PRIVACY.md
+
 ### Data Collection
 - Website Content: Only on the official services above and on sites the user explicitly enabled, the page title, episode or chapter number, video playback position and reading progress are read locally to detect what is being watched or read.
 - User Activity: Episode watch count and anime title or manga chapter and title, plus start / finish dates (transmitted to `api.myanimelist.net` and, only if the user connected AniList, `graphql.anilist.co`, to update the user's own lists).
 - Enabled Sites: The domains a user enables are stored in their own browser sync storage (Chrome/Google account sync) and never sent to the developer.
 - Remote Config: None. AniSync does not download any remote configuration or code.
 - Ending Timestamps: The MyAnimeList anime ID, episode number and video length are sent to AniSkip (api.aniskip.com) to find where the ending starts. No personal data, account info or browsing history is included. Optional (Settings).
-- Personal Data: None collected by the developer or third parties.
+- Personal Data: None received by the developer. MyAnimeList and AniList receive the list updates above for the accounts the user connected.

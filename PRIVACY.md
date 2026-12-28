@@ -1,0 +1,41 @@
+# AniSync Privacy Policy
+
+Last updated: 28 December 2026
+
+AniSync is a browser extension that keeps your anime and manga lists up to date while you watch and read. The developer runs no server for it and receives none of your data. There are no ads, analytics or trackers.
+
+## What AniSync reads
+
+- **On supported sites and sites you enable:** the page title and address, the episode or chapter number, and how far you have watched or read. AniSync does not run on other sites.
+- **When you open the popup:** the address of the current tab, to show whether AniSync works there.
+- **From accounts you connect:** your MyAnimeList or AniList user name, picture and lists, plus the login token that lets AniSync update them. You log in on their own websites, so AniSync never sees your password.
+
+## What AniSync sends, and to whom
+
+| Service | What is sent | Why |
+|---|---|---|
+| MyAnimeList | Titles of what you watch, read or search for; your progress, status and start / finish dates; your login token | To find the right title and update your list |
+| AniList (only if you connect it) | The same kind of changes; titles of manga MyAnimeList does not have; your login token | To keep your AniList up to date |
+| AniSkip (can be turned off in Settings) | The anime's MyAnimeList ID, the episode number and the video length; no account information | To find where the ending starts |
+
+Cover and profile pictures are loaded from MyAnimeList's and AniList's servers. As with any website, these services can see your IP address when AniSync contacts them. Their own privacy policies apply to what they receive.
+
+AniSync does not sell your data or share it with anyone else. It is not used for advertising, credit checks or anything other than the features described here.
+
+## What is stored, and where
+
+Your login tokens, settings, current session, recent syncs and saved title matches are kept in your browser on your device. The list of sites you enabled is kept in your browser's sync storage, so your browser may copy it to your other devices through your browser account.
+
+## Your choices
+
+- **Disconnect** an account in the popup to delete its login token from your browser. You can also remove AniSync's access in your MyAnimeList or AniList account settings.
+- **Remove a site** you enabled at any time, in AniSync or in your browser's extension settings.
+- **Uninstall AniSync** to delete what it stored on your device. Entries already saved to MyAnimeList or AniList stay there until you remove them.
+
+## Chrome Web Store user data policy
+
+AniSync's use of information follows the [Chrome Web Store User Data Policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), including the Limited Use requirements.
+
+## Changes and contact
+
+Changes to this policy are published on this page with a new date. For questions, open an issue at [github.com/SantanuDK/anisync/issues](https://github.com/SantanuDK/anisync/issues). Issues are public, so please don't include private information.
