@@ -4,6 +4,9 @@
 // is then repeated on AniList, which knows each title by the same MAL ID (idMal). Nothing
 // here may ever fail a MAL sync: problems are kept as "pending" and tried again later.
 //
+// Changes only go over from the moment AniList is connected. What was on the MAL list before is
+// brought over by "Copying the whole list" (popup → Copy list).
+//
 // Only manga MAL doesn't have (many Chinese / Korean ones) are found by title here
 // (findMissingManga) and saved on AniList alone. Their ID is written "al" + AniList's ID.
 // A manga both sites have, but AniList without its MAL ID, is found by name once (_findUnlinked).
@@ -25,6 +28,16 @@ const ANILIST_SYNCED_KEY = 'anilist_synced';   // { 'anime:5': { n, at } }: auto
 // removed the title on anilist.co meanwhile
 const ANILIST_SYNCED_TTL_MS = 60 * 1000;
 const ANILIST_LINKS_KEY = 'anilist_links';     // { MAL manga ID: AniList ID }: AniList doesn't know the MAL ID
+const ANILIST_COPY_KEY = 'anilist_copy';       // copying the whole MAL list: see "Copying" below
+const ANILIST_COPY_ITEMS_KEY = 'anilist_copy_items'; // ...the titles it goes through
+const ANILIST_COPY_ALARM = 'ANILIST_COPY';     // ...goes on if the browser stopped the background
+const ANILIST_COPY_RUNNING = ['comparing', 'copying'];
+const ANILIST_COPY_CHECK_MS = 24 * 60 * 60 * 1000;
+// Longer ago: compare the lists again before going on, the user may have changed one of them
+const ANILIST_COPY_FRESH_MS = 5 * 60 * 1000;
+// AniList allows 30 requests a minute (it says so in every answer) and each title takes one.
+// Copying leaves this many of them for episodes and the popup
+const ANILIST_COPY_SPARE = 8;
 const ANILIST_RETRY_ALARM = 'ANILIST_RETRY';
 const ANILIST_RETRY_MINUTES = 5;
 const ANILIST_LOGIN_WINDOW_MS = 10 * 60 * 1000;
@@ -47,6 +60,13 @@ function malStatusOf(kind, status) {
     (manga ? 'reading' : 'watching');
 }
 
+// AniList's dates are { year, month, day }, each may be null. MAL's are "2026-12-27"
+const hasAniListDate = (date) => !!(date?.year || date?.month || date?.day);
+function toAniListDate(text) {
+  const [year, month, day] = String(text || '').split('-').map(x => Number(x) || null);
+  return { year: year || null, month: month || null, day: day || null };
+}
+
 const ANILIST_ENTRY_FIELDS = `id status progress repeat startedAt { year month day } completedAt { year month day }`;
 // Everything needed to put a removed entry back exactly as it was (Undo)
 const ANILIST_FULL_ENTRY_FIELDS = `id status score(format: POINT_100) progress progressVolumes repeat priority private notes
@@ -66,9 +86,16 @@ const ANILIST_SEARCH = `query ($search: String) { Page(perPage: 15) { media(sear
 
 const ANILIST_LIST = `query ($userId: Int, $type: MediaType) {
   MediaListCollection(userId: $userId, type: $type, forceSingleCompletedList: true) { lists { entries {
-    status progress score(format: POINT_10) updatedAt
+    status progress repeat score(format: POINT_10) updatedAt startedAt { year month day } completedAt { year month day }
     media { id idMal episodes chapters title { romaji english native } coverImage { medium } } } } } }`;
 const ANILIST_LIST_TTL_MS = 60 * 1000;
+// Copying the whole list changes it every few seconds. My List may be this far behind meanwhile: loading
+// it again for every status the user looks at would go over AniList's limit
+const ANILIST_LIST_TTL_COPYING_MS = 20 * 1000;
+
+// AniList's IDs for up to 50 MAL IDs at once
+const ANILIST_IDS = `query ($ids: [Int], $type: MediaType) { Page(perPage: 50) { media(idMal_in: $ids, type: $type) {
+  id idMal episodes chapters } } }`;
 
 // retry: worth trying again later (no connection, AniList busy or down, login expired)
 class AniListError extends Error {
@@ -84,7 +111,11 @@ class AniListClient {
     this._queue = Promise.resolve();
     this._blockedUntil = 0;
     this._handledTokens = new Set();
-    this._lists = {}; // { 'anime' | 'manga': { userId, at, entries } }, for My List
+    this._lists = {}; // { 'anime' | 'manga': { userId, at, entries (a promise) } }, for My List
+    this._rate = { limit: 30, left: 30 }; // requests per minute, as AniList's last answer said
+    this._asked = 0; // requests sent so far
+    this._copying = false;
+    this._checking = false;
   }
 
   get configured() {
@@ -145,6 +176,8 @@ class AniListClient {
     await chrome.storage.local.set({ [ANILIST_AUTH_KEY]: { token, expiresAt: this._expiryOf(token), user } });
     await chrome.storage.local.remove(ANILIST_LOGIN_KEY);
     this.retryPending();
+    this.runCopy(); // one that was going on when the login expired
+    this.checkCopy();
     return user;
   }
 
@@ -165,6 +198,7 @@ class AniListClient {
   async _forgetWork() {
     await chrome.storage.local.remove(ANILIST_PENDING_KEY);
     await recentStore.remove(ANILIST_SYNCED_KEY);
+    await this.forgetCopy();
   }
 
   async _expireLogin() {
@@ -198,6 +232,7 @@ class AniListClient {
   async _request(query, variables, token) {
     if (Date.now() < this._blockedUntil) throw new AniListError('AniList is busy right now', { retry: true });
 
+    this._asked++;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), ANILIST_TIMEOUT_MS);
     let res;
@@ -216,6 +251,9 @@ class AniListClient {
       clearTimeout(timer);
     }
 
+    const [limit, left] = ['X-RateLimit-Limit', 'X-RateLimit-Remaining'].map(h => parseInt(res.headers?.get?.(h), 10));
+    if (limit > 0 && left >= 0) this._rate = { limit, left };
+
     // AniList blocks apps that keep asking after a 429
     if (res.status === 429) {
       const seconds = parseInt(res.headers?.get?.('Retry-After'), 10) || 60;
@@ -229,7 +267,8 @@ class AniListClient {
     }
     if (res.status === 404) throw new AniListError('AniList does not have this title', { notFound: true });
     if (!res.ok || body?.errors?.length || !body?.data) {
-      throw new AniListError(`AniList error ${res.status}${message ? `: ${message}` : ''}`, { retry: res.status >= 500 || !body });
+      // (403 is what AniList answers while its API is switched off for a while)
+      throw new AniListError(`AniList error ${res.status}${message ? `: ${message}` : ''}`, { retry: res.status >= 500 || res.status === 403 || !body });
     }
     return body.data;
   }
@@ -332,14 +371,24 @@ class AniListClient {
     const token = await this._token();
     const userId = (await this._get(ANILIST_AUTH_KEY))?.user?.id;
     const hit = this._lists[kind];
-    if (hit && hit.userId === userId && Date.now() - hit.at < ANILIST_LIST_TTL_MS) return hit.entries;
+    const ttl = this._copying ? ANILIST_LIST_TTL_COPYING_MS : ANILIST_LIST_TTL_MS;
+    if (hit && hit.userId === userId && Date.now() - hit.at < ttl) return hit.entries;
 
+    // Kept while it is still loading too: the user may already look at the next status.
+    // (A change made meanwhile replaces this._lists: this answer is from before it, and is dropped)
     const lists = this._lists;
+    const entries = this._loadList(kind, userId, token);
+    const mine = lists[kind] = { userId, at: Date.now(), entries };
+    entries.catch(() => { if (lists[kind] === mine) delete lists[kind]; });
+    return entries;
+  }
+
+  async _loadList(kind, userId, token) {
     const { MediaListCollection } = await this._request(ANILIST_LIST, { userId, type: kind === 'manga' ? 'MANGA' : 'ANIME' }, token);
     const malIdOf = {}; // manga AniList has without their MAL ID
     if (kind === 'manga') for (const [malId, id] of Object.entries(await this._get(ANILIST_LINKS_KEY) || {})) malIdOf[id] = Number(malId);
     const byId = new Map(); // a title in a custom list comes more than once
-    for (const { status, progress, score, updatedAt, media } of (MediaListCollection?.lists || []).flatMap(l => l?.entries || [])) {
+    for (const { status, progress, score, repeat, startedAt, completedAt, updatedAt, media } of (MediaListCollection?.lists || []).flatMap(l => l?.entries || [])) {
       if (!media?.id) continue;
       byId.set(media.id, {
         id: media.id,
@@ -352,13 +401,11 @@ class AniListClient {
         progress: progress || 0,
         total: (kind === 'manga' ? media.chapters : media.episodes) || 0,
         score: score || 0,
-        updatedAt: (updatedAt || 0) * 1000
+        updatedAt: (updatedAt || 0) * 1000,
+        entry: { status, progress: progress || 0, score: score || 0, repeat: repeat || 0, startedAt, completedAt }
       });
     }
-    const entries = [...byId.values()];
-    // (a change made meanwhile replaced this._lists: don't keep an answer from before it)
-    lists[kind] = { userId, at: Date.now(), entries };
-    return entries;
+    return [...byId.values()];
   }
 
   // One title that only AniList has ("al123"), in the words of the popup
@@ -367,18 +414,30 @@ class AniListClient {
     return { total, progress: entry?.progress || 0, status: entry ? malStatusOf(kind, entry.status) : null, repeating: entry?.status === 'REPEATING' };
   }
 
-  async _save(mediaId, fields) {
-    this._lists = {};
+  async _save(mediaId, fields, copying = false) {
+    if (!copying) this._lists = {};
     return this._request(ANILIST_SAVE, { mediaId, ...fields }, await this._token());
+  }
+
+  // A date AniList refuses must not cost the rest
+  async _saveDated(mediaId, fields, copying = false) {
+    try {
+      await this._save(mediaId, fields, copying);
+    } catch (err) {
+      const { startedAt, completedAt, ...rest } = fields;
+      if (err.retry || err.notFound || !(startedAt || completedAt) || !Object.keys(rest).length) throw err;
+      await this._save(mediaId, rest, copying);
+    }
   }
 
   // ---------- Changes ----------
   //
   // A job describes a change MAL has already accepted. n = MAL's count after it, status =
   // MAL's status after it, total = MAL's episode / chapter total.
-  //   progress  auto-sync: only ever moves AniList forward. startedOn / finishedOn ("2026-12-27"):
-  //             dates to fill in where AniList has none
-  //   count     popup −/+: exactly this count
+  //   progress  auto-sync: only ever moves AniList's count forward; its status follows MAL's, unless
+  //             it is finished there. startedOn / finishedOn ("2026-12-27"): dates to fill in where
+  //             AniList has none
+  //   count     popup −/+: exactly this count, and MAL's status
   //   status    popup status menu
   //   remove / restore   popup Remove from list / Undo
   //   repeat    rewatching / rereading (phase: 'started' | 'progress' | 'finished')
@@ -411,6 +470,7 @@ class AniListClient {
       chrome.alarms.create(ANILIST_RETRY_ALARM, { delayInMinutes: ANILIST_RETRY_MINUTES });
 
       const result = await this._attempt(kind, malId, key, next);
+      await this._copyChanged(kind, malId, next);
       if (auto && result.ok) synced[key] = { n: job.n, at: Date.now() };
       else delete synced[key];
       await recentStore.set({ [ANILIST_SYNCED_KEY]: synced });
@@ -433,6 +493,8 @@ class AniListClient {
     } catch (err) {
       console.warn(`[AniSync] AniList update failed (${key}):`, err.message);
       if (!err.retry) await this._dropPending(key);
+      // Only busy: that is over in a minute
+      else if (Date.now() < this._blockedUntil) chrome.alarms.create(ANILIST_RETRY_ALARM, { delayInMinutes: 1 });
       return { ok: false, waiting: !!err.retry, error: err.message };
     }
   }
@@ -474,33 +536,32 @@ class AniListClient {
     const wanted = ANILIST_STATUS[job.status] || null;
     // Saves with the dates that are missing; if AniList refuses those, without them
     const saveWithDates = async (fields) => {
-      const isSet = (date) => !!(date?.year || date?.month || date?.day);
-      const toDate = (text) => { const [year, month, day] = text.split('-').map(Number); return { year, month, day }; };
       const dates = {};
-      if (job.startedOn && n > 0 && !(entry?.progress > 0) && !isSet(entry?.startedAt)) dates.startedAt = toDate(job.startedOn);
-      if (job.finishedOn && fields.status === 'COMPLETED' && !isSet(entry?.completedAt)) dates.completedAt = toDate(job.finishedOn);
-      try {
-        await this._save(mediaId, { ...fields, ...dates });
-      } catch (err) {
-        if (err.retry || !Object.keys(dates).length) throw err;
-        await this._save(mediaId, fields);
-      }
+      if (job.startedOn && n > 0 && !(entry?.progress > 0) && !hasAniListDate(entry?.startedAt)) dates.startedAt = toAniListDate(job.startedOn);
+      if (job.finishedOn && fields.status === 'COMPLETED' && !hasAniListDate(entry?.completedAt)) dates.completedAt = toAniListDate(job.finishedOn);
+      await this._saveDated(mediaId, { ...fields, ...dates });
     };
 
     switch (job.type) {
       case 'progress': {
-        if (entry && !job.exact && (entry.progress >= n || ['COMPLETED', 'REPEATING'].includes(entry.status))) return { already: true };
         const status = wanted || (total > 0 && n >= total ? 'COMPLETED' : 'CURRENT');
-        const fields = { progress: status === 'COMPLETED' ? total || n : n };
+        const at = entry && !job.exact ? entry.progress : -1;
+        if (entry && !job.exact && ['COMPLETED', 'REPEATING'].includes(entry.status)) return { already: true };
+        // The count is there already. MAL's status can still be another one (on hold here, but being
+        // watched again); without one, or when MAL's last episode isn't AniList's, leave it
+        if (at >= n && (!wanted || (at > n && status === 'COMPLETED'))) return { already: true };
+        const fields = {};
+        if (status === 'COMPLETED') fields.progress = Math.max(total || n, at);
+        else if (at < n) fields.progress = n;
         if (!entry || (job.autoStatus !== false && entry.status !== status)) fields.status = status;
+        if (!fields.status && !(fields.progress > at)) return { already: true };
         await saveWithDates(fields);
         return {};
       }
 
       case 'count': {
         const fields = { progress: n };
-        const stale = !entry || ['COMPLETED', 'REPEATING'].includes(entry.status) || (entry.status === 'PLANNING' && n > 0);
-        if (stale && wanted) fields.status = wanted;
+        if (wanted && entry?.status !== wanted) fields.status = wanted;
         await saveWithDates(fields);
         return {};
       }
@@ -551,6 +612,274 @@ class AniListClient {
 
       default:
         throw new AniListError(`Unknown AniList change: ${job.type}`);
+    }
+  }
+
+  // ---------- Copying the whole list ----------
+  //
+  // Brings everything on the MAL list to AniList, when the user asks for it (popup → Copy list).
+  // A title AniList lacks is added with its status, count, score, dates and rewatches; one that is
+  // behind there is brought up to MAL's status and count. Nothing on AniList is ever lowered or
+  // removed: a title that is further along stays as it is, and so do its scores and dates.
+  // Pressing it again only sends what is still different. AniList's entries are read when the lists
+  // are compared, not again for every title: that is done anew after ANILIST_COPY_FRESH_MS.
+  //
+  // The state is in storage (ANILIST_COPY_KEY), for the popup and to go on after a break:
+  //   { state, userId, startedAt, comparedAt, total, next, done, perMinute, problem, notThere, failed, ... }
+  //   offer / same      AniList lacks something / nothing (missing, behind, checkedAt)
+  //   comparing, copying    at work: title `next` of `total`; problem = why it is waiting
+  //   done, stopped, failed    done = titles sent, notThere = the ones AniList doesn't have
+
+  async startCopy() {
+    const auth = await this._get(ANILIST_AUTH_KEY);
+    if (!auth?.token || auth.expired) throw new Error('Connect AniList first.');
+    await this._enqueue(async () => {
+      const copy = await this._get(ANILIST_COPY_KEY);
+      if (ANILIST_COPY_RUNNING.includes(copy?.state)) return;
+      await chrome.storage.local.set({ [ANILIST_COPY_KEY]: {
+        state: 'comparing', userId: auth.user?.id, startedAt: Date.now(), total: 0, next: 0, done: 0, notThere: [], failed: []
+      } });
+    });
+    this.runCopy();
+  }
+
+  // (In the queue, so a title being saved right now can't write over it)
+  stopCopy() {
+    return this._enqueue(async () => {
+      const copy = await this._get(ANILIST_COPY_KEY);
+      if (ANILIST_COPY_RUNNING.includes(copy?.state)) await this._setCopy(copy, { state: 'stopped', finishedAt: Date.now() });
+    });
+  }
+
+  async forgetCopy() {
+    await chrome.storage.local.remove([ANILIST_COPY_KEY, ANILIST_COPY_ITEMS_KEY]);
+  }
+
+  // Works through the list until it is done or stopped. Called again by its alarm, when the browser
+  // starts and after a new login, and then goes on where it was. While it waits for AniList to be
+  // reachable again, a call makes it try right away.
+  async runCopy() {
+    this._copyAgain = true;
+    this._wakeCopy?.();
+    if (this._copying) return;
+    this._copying = true;
+    try {
+      for (;;) {
+        this._copyAgain = false;
+        const began = Date.now();
+        const pause = await this._enqueue(() => this._copyStep());
+        if (pause == null) {
+          if (this._copyAgain) continue; // stopped and started again meanwhile
+          break;
+        }
+        // Also keeps the background awake
+        chrome.alarms.create(ANILIST_COPY_ALARM, { delayInMinutes: Math.max(1, pause / 60000) });
+        if (this._copyAgain) continue;
+        await new Promise((resolve) => {
+          this._wakeCopy = resolve;
+          setTimeout(resolve, Math.max(0, pause - (Date.now() - began)));
+        });
+      }
+    } catch (err) {
+      console.warn('[AniSync] Copying to AniList stopped:', err.message);
+    } finally {
+      this._copying = false;
+      this._lists = {}; // My List: with everything that was copied
+    }
+  }
+
+  // Milliseconds until the next step, after one that took this many requests. tries: how often in
+  // a row AniList couldn't be reached (15 s, 30 s, 1 min ... up to 5 min)
+  _copyPause(requests = 1, tries = 0) {
+    if (tries) return Math.max(Math.min(15000 * 2 ** (tries - 1), 5 * 60 * 1000), this._blockedUntil - Date.now() + 1000);
+    const pause = 60000 / Math.max(10, this._rate.limit - ANILIST_COPY_SPARE);
+    return requests * (this._rate.left < ANILIST_COPY_SPARE / 2 ? Math.max(pause, 10000) : pause);
+  }
+
+  // One step: compare the lists, look up the IDs of 50 titles, or save one title. Episodes and popup
+  // changes go in between. Returns the pause before the next step, null = nothing to do (now).
+  async _copyStep() {
+    const copy = await this._get(ANILIST_COPY_KEY);
+    if (!ANILIST_COPY_RUNNING.includes(copy?.state)) return null;
+    const auth = await this._get(ANILIST_AUTH_KEY);
+    if (!auth?.token || auth.expired) return null; // goes on after the next login
+    const asked = this._asked;
+    try {
+      const compare = copy.state === 'comparing' || !(Date.now() - copy.comparedAt < ANILIST_COPY_FRESH_MS);
+      const change = compare ? await this._copyCompare(copy) : await this._copyNext(copy);
+      await this._setCopy(copy, { ...change, problem: null, tries: 0 });
+      if (change.state === 'done') return null;
+    } catch (err) {
+      console.warn('[AniSync] Copying to AniList:', err.message);
+      if (!err.retry) {
+        await this._setCopy(copy, { state: 'failed', error: err.message, finishedAt: Date.now() });
+        return null;
+      }
+      const tries = (copy.tries || 0) + 1;
+      await this._setCopy(copy, { problem: err.message, tries });
+      return this._copyPause(1, tries);
+    }
+    return this._copyPause(this._asked - asked);
+  }
+
+  // Not if it was stopped, or AniList disconnected, in the meantime
+  async _setCopy(copy, change) {
+    const now = await this._get(ANILIST_COPY_KEY);
+    const mine = now?.startedAt === copy.startedAt && ANILIST_COPY_RUNNING.includes(now.state);
+    const next = { ...now, ...change };
+    if (mine) await chrome.storage.local.set({ [ANILIST_COPY_KEY]: next });
+    if (!mine || !ANILIST_COPY_RUNNING.includes(next.state)) await chrome.storage.local.remove(ANILIST_COPY_ITEMS_KEY);
+    if (mine && next.state === 'done' && next.done > 0) {
+      await showNotification('AniSync', `Done: ${next.done} title${next.done === 1 ? '' : 's'} copied to AniList.`);
+    }
+  }
+
+  // At the start, and again after a while: titles that had their turn aren't tried twice
+  async _copyCompare(copy) {
+    const over = (await this._get(ANILIST_COPY_ITEMS_KEY) || []).slice(0, copy.next);
+    const had = new Set(over.map(i => `${i.kind}:${i.id}`));
+    this._lists = {}; // what AniList has right now
+    const { items } = await this._compareLists();
+    const all = [...over, ...items.filter(i => !had.has(`${i.kind}:${i.id}`))];
+    if (all.length === over.length) return { state: 'done', finishedAt: Date.now() };
+    await chrome.storage.local.set({ [ANILIST_COPY_ITEMS_KEY]: all });
+    return { state: 'copying', comparedAt: Date.now(), next: over.length, total: all.length, perMinute: Math.round(60000 / this._copyPause()) };
+  }
+
+  // Titles AniList needs something for. missing / behind: how many it lacks, or has with a lower
+  // count or another status (known: [{ key }] AniList is known not to have, they don't count)
+  async _compareLists(known = []) {
+    const items = [];
+    let missing = 0;
+    let behind = 0;
+    const notThere = new Set(known.map(k => k.key));
+    for (const kind of ['anime', 'manga']) {
+      const theirs = new Map((await this.getList(kind)).filter(e => e.malId).map(e => [e.malId, e]));
+      const links = kind === 'manga' ? await this._get(ANILIST_LINKS_KEY) || {} : {};
+      const mine = await malClient.getFullList(kind).catch((err) => {
+        if (/authenticated/i.test(err.message)) throw new AniListError('Log in to MyAnimeList first');
+        throw new AniListError('Could not load your MyAnimeList list', { retry: true });
+      });
+      for (const item of mine) {
+        const there = theirs.get(item.id);
+        const fields = this._copyFields(item, there?.entry, there?.total);
+        if (!fields) continue;
+        items.push({ kind, ...item, mediaId: there?.id || links[item.id], own: there?.total || 0, entry: there?.entry || null });
+        if (there && fields.status) behind++;
+        else if (!there && !notThere.has(`${kind}:${item.id}`)) missing++;
+      }
+    }
+    return { items, missing, behind };
+  }
+
+  // What has to be sent for one title, null = nothing. entry: what AniList has (null = not on the
+  // list), ownTotal: its episode / chapter count
+  _copyFields(item, entry, ownTotal) {
+    const status = ANILIST_STATUS[item.status];
+    if (!status) return null;
+    const total = ownTotal || item.total || 0;
+    const n = status === 'COMPLETED' ? total || item.n : ownTotal > 0 ? Math.min(item.n, ownTotal) : item.n;
+    const finished = ['COMPLETED', 'REPEATING'].includes(entry?.status);
+    const ahead = finished || entry?.progress > n;
+    const fields = {};
+    if (!ahead && (entry?.status !== status || entry.progress !== n)) Object.assign(fields, { status, progress: n });
+    if (item.score > 0 && !(entry?.score > 0)) fields.scoreRaw = item.score * 10;
+    if (item.repeats > (entry?.repeat || 0)) fields.repeat = item.repeats;
+    for (const [field, date] of [['startedAt', item.start], ['completedAt', item.finish]]) {
+      if (hasAniListDate(entry?.[field])) continue;
+      if (date && (field === 'startedAt' || !ahead || finished)) fields[field] = toAniListDate(date);
+      // Sent as empty, so AniList has no reason to put in today
+      else if (fields.status) fields[field] = toAniListDate(null);
+    }
+    return Object.keys(fields).length ? fields : null;
+  }
+
+  async _copyNext(copy) {
+    const items = await this._get(ANILIST_COPY_ITEMS_KEY) || [];
+    const item = items[copy.next];
+    if (!item) return { state: 'done', finishedAt: Date.now() };
+
+    if (item.mediaId === undefined) {
+      const batch = items.slice(copy.next).filter(i => i.kind === item.kind && i.mediaId === undefined).slice(0, 50);
+      const { Page } = await this._request(ANILIST_IDS, { ids: batch.map(i => i.id), type: item.kind === 'manga' ? 'MANGA' : 'ANIME' }, await this._token());
+      for (const i of batch) {
+        const media = (Page?.media || []).find(m => m?.idMal === i.id);
+        i.mediaId = media?.id || null;
+        i.own = (i.kind === 'manga' ? media?.chapters : media?.episodes) || 0;
+      }
+      await chrome.storage.local.set({ [ANILIST_COPY_ITEMS_KEY]: items });
+      return {};
+    }
+
+    const next = copy.next + 1;
+    if (item.skip) return { next };
+    try {
+      if (!item.mediaId) {
+        // Not under its MAL ID: a manga may be there by name
+        const found = await this._read(item.kind, item.id, { find: true, n: item.n });
+        Object.assign(item, { mediaId: found.mediaId, own: found.total, entry: found.entry });
+      }
+      const fields = this._copyFields(item, item.entry, item.own);
+      if (fields) await this._saveDated(item.mediaId, fields, true);
+      return { next, done: copy.done + (fields ? 1 : 0), refused: 0 };
+    } catch (err) {
+      if (err.retry) throw err;
+      if (err.notFound) return { next, notThere: [...copy.notThere, { key: `${item.kind}:${item.id}`, title: item.title }] };
+      // One odd title is left out; several in a row means that AniList takes none of them
+      const refused = (copy.refused || 0) + 1;
+      if (refused >= 5) throw err;
+      return { next, refused, failed: [...copy.failed, item.title] };
+    }
+  }
+
+  // A title was changed in AniSync while it waits to be copied: copy it the way it is now. For one
+  // AniList has already, or that was removed, the change itself was all it needs.
+  async _copyChanged(kind, malId, job) {
+    const copy = await this._get(ANILIST_COPY_KEY);
+    if (copy?.state !== 'copying') return;
+    const items = await this._get(ANILIST_COPY_ITEMS_KEY) || [];
+    const item = items.slice(copy.next).find(i => i.kind === kind && i.id === Number(malId));
+    if (!item) return;
+    if (!item.entry && ['progress', 'count', 'status'].includes(job.type)) {
+      item.n = job.type === 'progress' ? Math.max(item.n, job.n) : job.n;
+      if (job.status) item.status = job.status;
+      item.start = item.start || job.startedOn || null; // (AniList just got these: don't empty them)
+      item.finish = item.finish || job.finishedOn || null;
+      delete item.skip; // removed, then Undo
+    } else {
+      item.skip = true;
+    }
+    await chrome.storage.local.set({ [ANILIST_COPY_ITEMS_KEY]: items });
+  }
+
+  // Does AniList lack anything from the MAL list? For the popup's offer: looked up once a day.
+  async checkCopy() {
+    if (this._checking) return;
+    this._checking = true;
+    try {
+      const { mal_tokens } = await chrome.storage.local.get('mal_tokens');
+      const auth = await this._get(ANILIST_AUTH_KEY);
+      const copy = await this._get(ANILIST_COPY_KEY);
+      if (!mal_tokens?.access_token || !auth?.token || auth.expired) return;
+      if (ANILIST_COPY_RUNNING.includes(copy?.state)) {
+        if (copy.problem) this.runCopy(); // the user is looking: try again now
+        return;
+      }
+      if (copy && Date.now() - (copy.finishedAt || copy.checkedAt || 0) < ANILIST_COPY_CHECK_MS) return;
+      await this._enqueue(async () => {
+        const notThere = copy?.notThere || [];
+        const { missing, behind } = await this._compareLists(notThere);
+        // (started, or disconnected, while the lists were loading)
+        const now = await this._get(ANILIST_COPY_KEY);
+        if (now?.startedAt !== copy?.startedAt || (await this._get(ANILIST_AUTH_KEY))?.user?.id !== auth.user?.id) return;
+        await chrome.storage.local.set({ [ANILIST_COPY_KEY]: {
+          state: missing + behind > 0 ? 'offer' : 'same', userId: auth.user?.id, missing, behind, notThere, checkedAt: Date.now()
+        } });
+      });
+    } catch (err) {
+      console.warn('[AniSync] Could not compare the lists:', err.message); // the next popup tries again
+    } finally {
+      this._checking = false;
     }
   }
 }

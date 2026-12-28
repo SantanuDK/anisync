@@ -14,7 +14,9 @@
 - **📊 Popup**:
   - Live episode progress bar and a **Force Sync Now** button.
   - Change your MyAnimeList status (Watching, Completed, On-Hold, Dropped, Plan to Watch) or remove the title from your list, right from the Current Session card.
-  - **My List** page (**My List** button in the header): your anime or manga list by status, most recently updated first, where you can change the status of any title or remove it. Small **MAL** / **AniList** labels show which list each title is on (click one to open its page there). With AniList connected, titles that are only on AniList are listed too, and changing them changes AniList only.
+  - **My List** page (**My List** button in the header): your anime or manga list by status, most recently updated first, where you can change the status of any title or remove it. Small **MAL** / **AniList** labels show which list each title is on (click one to open its page there).
+  - **Every AniList list is in My List too**, once AniList is connected: Watching, Completed, On-Hold, Dropped and Planning, anime and manga. **All** shows both sites together, **MyAnimeList** and **AniList** just one of them, each with its number of titles. A label like **MAL: Watching** or **AniList: EP 5** means that this site has another status or count for the title; picking a status sets it on both. Titles that are only on AniList are changed on AniList only.
+  - **Copy your whole list**: titles that were on your MyAnimeList list before you connected AniList go over with **Copy list** in the popup (also under **Settings (⚙) → Copy My List to AniList**): every list, anime and manga, with status, episode / chapter count, score, start and finish dates and rewatches. It takes about 5 minutes for 100 titles, because AniList allows only 30 requests a minute; you can close the popup, and after a break it goes on by itself. Nothing on AniList is lowered or removed, scores and dates you have there are kept, and pressing it again only sends what is still missing. New titles also show in your AniList activity.
   - **Add any title** from the search box at the top of My List: type at least 3 letters, then **+ Add** puts the anime (or manga, on the Manga tab) straight on Watching, Completed, On-Hold, Dropped or Plan to Watch. Titles already on your list show their status instead. Completed also sets the episode / chapter count to the total.
   - **Episode count with − / +**, like on MyAnimeList: on the Current Session card and on every My List row. Quick clicks are saved as one change; click the number to type one (Enter saves, Escape cancels). Planned titles move to Watching / Reading with the first episode or chapter, and reaching the last one offers **Mark completed**. Completed titles keep their full count (change the status first to edit it). Lowering the count by hand never blocks a later auto-sync.
   - Recent sync history with links to the MAL entries.
@@ -47,6 +49,13 @@ AniSync needs a MyAnimeList API Client ID. **Please register your own**: everyth
 4. Click the AniSync icon in the toolbar → **Log in with MyAnimeList**, and authorize your account.
 
 Works in Chrome and other Chromium browsers (Edge, Brave).
+
+## 🔄 Update to a New Version
+
+A folder you loaded yourself doesn't update by itself:
+
+1. Download the new version and copy it over your AniSync folder: same place, replacing the old files. Your own `background/private-config.js` stays.
+2. Open `chrome://extensions/` and press ↻ on the AniSync card. Don't remove AniSync there, or you lose your logins and settings.
 
 ## 📦 Build the Chrome Web Store Package
 
@@ -93,7 +102,7 @@ Turn it off with **Settings (⚙) → Track Manga**.
 - A title is only synced if a MyAnimeList result is a confident match; otherwise nothing is written. **Settings (⚙) → Wrong Title Matched? → Reset** clears saved automatic matches (matches you fixed by hand are kept).
 - **Recently Synced** only covers the current browser session (session storage, cleared when the browser closes).
 - The **Current Session** card shows the episode or chapter from the site in your active tab.
-- The button next to **Force Sync Now** shows and changes your status on MyAnimeList. **Completed** also sets the episode / chapter count to the total. **Remove from list** needs two taps and can be undone for a few seconds. A removed title isn't synced again for the rest of the browser session; picking a status for it turns syncing back on (for a manga that is only on AniList: **Force Sync Now**). A title you removed on the MyAnimeList or AniList website is saved again when you watch or read it again. Auto-sync moves Dropped / On-Hold / Plan to Watch back to Watching when you watch a new episode (turn off **Settings (⚙) → Update List Status** to keep your status as it is).
+- The button next to **Force Sync Now** shows and changes your status on MyAnimeList (on AniList, for a manga only AniList has). **Completed** also sets the episode / chapter count to the total. **Remove from list** needs two taps and can be undone for a few seconds. A removed title isn't synced again for the rest of the browser session; picking a status for it turns syncing back on. A title you removed on the MyAnimeList or AniList website is saved again when you watch or read it again. Auto-sync moves Dropped / On-Hold / Plan to Watch back to Watching when you watch a new episode (turn off **Settings (⚙) → Update List Status** to keep your status as it is).
 
 ---
 
@@ -109,7 +118,7 @@ Turn it off with **Settings (⚙) → Track Manga**.
 │   ├── edition.js                 # Built-in site list and content-script mode
 │   ├── private-config.example.js  # Template for your git-ignored private-config.js
 │   ├── mal-client.js              # MyAnimeList API client (OAuth 2.0 PKCE)
-│   ├── anilist-client.js          # AniList login and repeating MyAnimeList changes there
+│   ├── anilist-client.js          # AniList login, repeating MyAnimeList changes there, copying the whole list
 │   └── service-worker.js          # Syncs, enabled sites, notifications
 ├── content/
 │   └── detector.js                # Video / manga reader observer and title detection

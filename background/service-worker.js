@@ -409,6 +409,9 @@ chrome.runtime.onInstalled.addListener(async (details) => {
     } catch (_) {}
   }
 
+  // An update stops the background: go on with what AniList still has to get
+  aniListClient.retryPending();
+  aniListClient.runCopy();
   await loadSiteList();
   await syncUserSiteScripts();
 });
@@ -417,6 +420,7 @@ chrome.runtime.onStartup.addListener(() => {
   loadSiteList();
   syncUserSiteScripts();
   aniListClient.retryPending();
+  aniListClient.runCopy();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
@@ -424,6 +428,8 @@ chrome.alarms.onAlarm.addListener((alarm) => {
     chrome.action.setBadgeText({ text: '' });
   } else if (alarm.name === ANILIST_RETRY_ALARM) {
     aniListClient.retryPending();
+  } else if (alarm.name === ANILIST_COPY_ALARM) {
+    aniListClient.runCopy();
   }
 });
 
@@ -521,23 +527,39 @@ const LIST_STATUSES = {
 };
 const isAniListId = (id) => /^al\d+$/.test(String(id));
 
-// For My List: which MAL titles are on AniList too, and the ones that are only there
+// AniList's part of My List:
+//   both    MAL titles that are on AniList too: { MAL ID: { id, status, repeating, progress } }
+//   items   everything AniList has under this status, newest change first. Its ID is "al<number>" when
+//           it isn't on the MAL list. mal: { status, repeating, progress } there, which can be another status
+//   counts  titles under this status: { mal, al, all (on either) }
+//   locked  MAL's list can't be loaded: AniList's is shown all the same, but nobody knows which titles are
+//           on both, and a change has to go to MAL first
 async function getAniListForMyList(kind, status) {
   const { connected, expired } = await aniListClient.getStatus();
   if (expired) return { connected: false, error: 'Your AniList login has expired' };
   if (!connected) return { connected: false };
-  const entries = await aniListClient.getList(kind);
+  const [entries, onMal] = await Promise.all([
+    aniListClient.getList(kind),
+    malClient.getListStatuses(kind).catch((err) => console.warn('[AniSync] My List:', err.message))
+  ]);
   const both = {};
-  for (const e of entries) if (e.malId) both[e.malId] = e.id;
-  const candidates = entries.filter(e => e.status === status);
-  const onMal = candidates.some(e => e.malId) ? await malClient.getListIds(kind) : new Set();
-  const items = candidates.filter(e => !onMal.has(e.malId)).map(e => ({ ...e, id: `al${e.id}` }));
-  return { connected: true, both, items };
+  for (const e of entries) if (e.malId) both[e.malId] = { id: e.id, status: e.status, repeating: e.repeating, progress: e.progress };
+  const items = entries.filter(e => e.status === status).map(({ entry, ...e }) => {
+    const mal = onMal?.get(e.malId) || null;
+    return { ...e, id: mal ? e.malId : `al${e.id}`, mal };
+  }).sort((a, b) => b.updatedAt - a.updatedAt);
+  if (!onMal) return { connected: true, both, items, counts: { al: items.length }, locked: true };
+  const mal = [...onMal.values()].filter(s => s.status === status).length;
+  return { connected: true, both, items, counts: { mal, al: items.length, all: mal + items.filter(i => i.mal?.status !== status).length } };
 }
 
 async function editAniListOnly(type, { kind, malId: id, progress, status }) {
   const k = kind === 'manga' ? 'manga' : 'anime';
   const removedKey = `${k}:${id}`;
+  if (type === 'GET_LIST_STATUS') {
+    const now = await aniListClient.readOwn(k, id);
+    return { success: true, onList: !!now.status, removed: !now.status && await isRemovedEntry(k, id), ...now };
+  }
   const send = async (job) => {
     const r = await aniListClient.mirror(k, id, job);
     if (!r) throw new Error('AniList is not connected');
@@ -587,7 +609,7 @@ async function editAniListOnly(type, { kind, malId: id, progress, status }) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
-      if (['SET_PROGRESS', 'SET_LIST_STATUS', 'REMOVE_FROM_LIST', 'UNDO_REMOVE'].includes(message.type) && isAniListId(message.data?.malId)) {
+      if (['GET_LIST_STATUS', 'SET_PROGRESS', 'SET_LIST_STATUS', 'REMOVE_FROM_LIST', 'UNDO_REMOVE'].includes(message.type) && isAniListId(message.data?.malId)) {
         sendResponse(await editAniListOnly(message.type, message.data));
         return;
       }
@@ -606,6 +628,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'LOGOUT': {
           await chrome.storage.local.remove(['mal_tokens', 'mal_user_profile', 'current_playback', 'current_reading']);
+          await aniListClient.forgetCopy(); // it was this account's list
           await chrome.action.setBadgeText({ text: '' });
           sendResponse({ success: true });
           break;
@@ -628,6 +651,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
         case 'ANILIST_LOGOUT': {
           await aniListClient.disconnect();
+          sendResponse({ success: true });
+          break;
+        }
+
+        // Bring the whole MAL list to AniList. How far it is: storage, ANILIST_COPY_KEY
+        case 'ANILIST_COPY': {
+          if (message.data?.stop) await aniListClient.stopCopy();
+          else await aniListClient.startCopy();
           sendResponse({ success: true });
           break;
         }
@@ -657,6 +688,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             siteList: site_list_meta || null,
             canRefreshSites: false
           });
+          if (isLoggedIn) aniListClient.checkCopy();
           break;
         }
 

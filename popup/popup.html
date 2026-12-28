@@ -114,6 +114,22 @@
         <span>AniList hidden. It's in Settings if you want it.</span>
         <button id="btn-anilist-undo" class="link-btn" type="button">Undo</button>
       </div>
+
+      <!-- AniList only gets new changes by itself: offers to copy the rest of the MyAnimeList list
+           there too, then shows how far that is (also in Settings) -->
+      <div id="copy-card" class="account-note copy-card hidden" role="status">
+        <div class="copy-info">
+          <div id="copy-text" class="copy-text"></div>
+          <div id="copy-hint" class="copy-hint hidden">New titles also show in your AniList activity.</div>
+          <div id="copy-bar" class="copy-bar hidden"><span></span></div>
+        </div>
+        <button id="btn-copy" class="btn btn-anilist btn-sm" type="button">Copy list</button>
+        <button id="btn-copy-close" class="btn-icon btn-close" type="button" title="Hide" aria-label="Hide">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
     <!-- Logged Out View -->
@@ -237,6 +253,12 @@
         </button>
         <div id="ml-status-menu" class="list-status-menu hidden" role="menu"></div>
       </div>
+      <!-- With AniList connected: both lists together, or just one of them -->
+      <div id="ml-source" class="ml-kind ml-source hidden" role="group" aria-label="Which list to show">
+        <button class="ml-source-btn active" type="button" data-source="all">All<span></span></button>
+        <button class="ml-source-btn" type="button" data-source="mal">MyAnimeList<span></span></button>
+        <button class="ml-source-btn" type="button" data-source="al">AniList<span></span></button>
+      </div>
       <div id="mylist-toast" class="list-toast hidden">
         <span id="mylist-toast-text"></span>
         <button id="mylist-toast-action" class="link-btn hidden" type="button"></button>
@@ -332,7 +354,7 @@
         <div class="setting-row">
           <div>
             <div class="setting-name">Use AniSkip Ending Times</div>
-            <div class="setting-desc">Sync when the ending starts, using community timestamps (sends only the anime ID and episode number to AniSkip)</div>
+            <div class="setting-desc">Sync when the ending starts, using community timestamps (sends only the anime ID, episode number and video length to AniSkip)</div>
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="toggle-aniskip" checked>
@@ -349,6 +371,14 @@
             <input type="checkbox" id="toggle-anilist-card" checked>
             <span class="toggle-slider"></span>
           </label>
+        </div>
+        <!-- Only while both accounts are connected -->
+        <div id="copy-setting" class="setting-row hidden">
+          <div>
+            <div class="setting-name">Copy My List to AniList</div>
+            <div id="copy-setting-text" class="setting-desc">--</div>
+          </div>
+          <button id="btn-copy-setting" class="btn btn-secondary btn-sm" type="button">Copy now</button>
         </div>
         <div class="setting-row">
           <div>

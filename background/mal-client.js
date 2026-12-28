@@ -26,6 +26,7 @@ const MATCH_OVERRIDES_KEY = 'match_overrides';
 const NOVEL_TYPES = ['light_novel', 'novel'];
 const NOVEL_PENALTY = 0.05;
 const SEARCH_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
+const LIST_STATUSES_TTL_MS = 60 * 1000;
 const MIN_MATCH_SCORE = 0.6; // Dice similarity required to accept a search result
 // Lower bar when the site itself gave us the MAL ID: we only need to rule out an
 // unrelated show, and sites often use their own spelling of the title
@@ -40,6 +41,7 @@ class MalClient {
     this._refreshPromise = null;
     this._loginPromise = null;
     this._handledCodes = new Set();
+    this._statuses = {}; // { anime | manga: { token, at, list } }, see getListStatuses
   }
 
   _buildAuthUrl(codeVerifier) {
@@ -598,6 +600,7 @@ class MalClient {
       },
       body: body.toString()
     });
+    this._statuses = {};
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`Failed to update list status: ${res.status} ${errText}`);
@@ -627,22 +630,59 @@ class MalClient {
     return await res.json();
   }
 
-  // IDs of everything on the user's list, whatever its status (one request per 1000 titles)
-  async getListIds(kind) {
+  // Everything on the user's list, whatever its status (one request per 1000 titles)
+  async _wholeList(kind, fields = '') {
     const k = kind === 'manga' ? 'manga' : 'anime';
-    const ids = new Set();
+    const all = [];
     for (let offset = 0; offset < 20000; offset += 1000) {
       const token = await this.getValidAccessToken();
       if (!token) throw new Error('Not authenticated');
-      const res = await fetch(`${MAL_CONFIG.API_BASE}/users/@me/${k}list?${new URLSearchParams({ limit: '1000', offset: String(offset), nsfw: 'true' })}`, {
+      const params = new URLSearchParams({ limit: '1000', offset: String(offset), nsfw: 'true', ...(fields && { fields }) });
+      const res = await fetch(`${MAL_CONFIG.API_BASE}/users/@me/${k}list?${params}`, {
         headers: { 'Authorization': `Bearer ${token}` }
       });
       if (!res.ok) throw new Error(`Could not load your list from MyAnimeList (${res.status})`);
       const data = await res.json();
-      for (const { node } of data.data || []) ids.add(node.id);
+      all.push(...(data.data || []));
       if (!data.paging?.next) break;
     }
-    return ids;
+    return all;
+  }
+
+  // Where every title is on the user's list: Map of MAL ID → { status, repeating, progress }. My List asks
+  // again for every status the user looks at, so it is kept for a minute; every change made here drops it.
+  // A title being rewatched still says "completed", but MAL lists it under Watching (as AniList's do here)
+  async getListStatuses(kind) {
+    const k = kind === 'manga' ? 'manga' : 'anime';
+    const [current, count, again] = k === 'manga' ? ['reading', 'num_chapters_read', 'is_rereading'] : ['watching', 'num_episodes_watched', 'is_rewatching'];
+    const token = await this.getValidAccessToken(); // (another account has another list)
+    const hit = this._statuses[k];
+    if (hit && hit.token === token && Date.now() - hit.at < LIST_STATUSES_TTL_MS) return hit.list;
+    const list = this._wholeList(k, `list_status{status,${count},${again}}`).then(all =>
+      new Map(all.filter(({ list_status: s }) => s?.status).map(({ node, list_status: s }) =>
+        [node.id, { status: s[again] === true ? current : s.status, repeating: s[again] === true, progress: s[count] || 0 }])));
+    const mine = this._statuses[k] = { token, at: Date.now(), list };
+    list.catch(() => { if (this._statuses[k] === mine) delete this._statuses[k]; });
+    return list;
+  }
+
+  // The whole list with everything AniList has a place for (to copy it there)
+  async getFullList(kind) {
+    const manga = kind === 'manga';
+    const list = await this._wholeList(kind, manga
+      ? 'num_chapters,list_status{status,score,num_chapters_read,start_date,finish_date,num_times_reread}'
+      : 'num_episodes,list_status{status,score,num_episodes_watched,start_date,finish_date,num_times_rewatched}');
+    return list.filter(({ node, list_status: s }) => node?.id > 0 && s?.status).map(({ node, list_status: s }) => ({
+      id: node.id,
+      title: node.title || `#${node.id}`,
+      status: s.status,
+      n: (manga ? s.num_chapters_read : s.num_episodes_watched) || 0,
+      total: (manga ? node.num_chapters : node.num_episodes) || 0,
+      score: s.score || 0,
+      start: s.start_date || null,
+      finish: s.finish_date || null,
+      repeats: (manga ? s.num_times_reread : s.num_times_rewatched) || 0
+    }));
   }
 
   // The popup's search box (My List): titles matching what the user typed, each with the
@@ -684,6 +724,7 @@ class MalClient {
       method: 'DELETE',
       headers: { 'Authorization': `Bearer ${token}` }
     });
+    this._statuses = {};
     if (!res.ok && res.status !== 404) {
       const errText = await res.text();
       throw new Error(`Failed to remove from list: ${res.status} ${errText}`);
@@ -833,6 +874,7 @@ class MalClient {
       },
       body: body.toString()
     });
+    this._statuses = {};
     if (!res.ok) {
       const errText = await res.text();
       throw new Error(`Failed to update manga list status: ${res.status} ${errText}`);
@@ -883,6 +925,7 @@ class MalClient {
       },
       body: body.toString()
     });
+    this._statuses = {};
 
     if (!res.ok) {
       const errText = await res.text();

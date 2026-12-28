@@ -972,7 +972,8 @@ body:not(.mylist-open) #view-mylist {
   border: 1px solid var(--border);
 }
 
-.ml-kind-btn {
+.ml-kind-btn,
+.ml-source-btn {
   padding: 3px 10px;
   border: none;
   border-radius: 20px;
@@ -983,9 +984,22 @@ body:not(.mylist-open) #view-mylist {
   cursor: pointer;
 }
 
-.ml-kind-btn.active {
+.ml-kind-btn.active,
+.ml-source-btn.active {
   background-color: var(--accent-primary);
   color: #fff;
+}
+
+/* All / MyAnimeList / AniList, each with how many titles it has under this status */
+.ml-source-btn {
+  flex: 1 1 0;
+  padding: 4px 2px;
+  white-space: nowrap;
+}
+
+.ml-source-btn span {
+  font-weight: 500;
+  opacity: 0.75;
 }
 
 /* Status filter: a button + our own menu (the browser's <select> list was bright blue
@@ -1186,6 +1200,7 @@ body:not(.mylist-open) #view-mylist {
 
 /* While searching, the results take the list's place */
 .mylist-view.searching .ml-filter,
+.mylist-view.searching .ml-source,
 .mylist-view.searching #ml-items,
 .mylist-view.searching #ml-more,
 .mylist-view:not(.searching) #ml-results,
@@ -1619,6 +1634,64 @@ body:not(.mylist-open) #view-mylist {
   flex-shrink: 0;
 }
 
+/* Copying the list to AniList: a line across both account cards */
+.copy-card {
+  grid-column: 1 / -1;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid rgba(2, 169, 255, 0.35);
+  background: rgba(2, 169, 255, 0.07);
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+
+.copy-info {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A long title or error may not push the page past the popup's height (Settings shows all of it) */
+.copy-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+
+.copy-hint {
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.copy-card .btn-sm {
+  flex-shrink: 0;
+  padding: 6px 10px;
+}
+
+.copy-card .btn-close {
+  flex-shrink: 0;
+  margin: 0 -4px 0 -4px;
+}
+
+.copy-bar {
+  height: 4px;
+  margin-top: 5px;
+  border-radius: 2px;
+  overflow: hidden;
+  background-color: var(--bg-tertiary);
+}
+
+.copy-bar span {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #0A84D6, #1FB6FF);
+  transition: width 0.3s ease;
+}
+
 .anilist-code-form,
 .anilist-error {
   flex-basis: 100%;
@@ -1795,7 +1868,11 @@ body:not(.mylist-open) #view-mylist {
   filter: brightness(1.25);
 }
 
-.ml-al-error {
+.ml-al-error,
+.ml-al-loading {
   padding: 4px;
+}
+
+.ml-al-error {
   color: var(--warning);
 }
