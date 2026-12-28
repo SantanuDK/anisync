@@ -627,6 +627,24 @@ class MalClient {
     return await res.json();
   }
 
+  // IDs of everything on the user's list, whatever its status (one request per 1000 titles)
+  async getListIds(kind) {
+    const k = kind === 'manga' ? 'manga' : 'anime';
+    const ids = new Set();
+    for (let offset = 0; offset < 20000; offset += 1000) {
+      const token = await this.getValidAccessToken();
+      if (!token) throw new Error('Not authenticated');
+      const res = await fetch(`${MAL_CONFIG.API_BASE}/users/@me/${k}list?${new URLSearchParams({ limit: '1000', offset: String(offset), nsfw: 'true' })}`, {
+        headers: { 'Authorization': `Bearer ${token}` }
+      });
+      if (!res.ok) throw new Error(`Could not load your list from MyAnimeList (${res.status})`);
+      const data = await res.json();
+      for (const { node } of data.data || []) ids.add(node.id);
+      if (!data.paging?.next) break;
+    }
+    return ids;
+  }
+
   // The popup's search box (My List): titles matching what the user typed, each with the
   // user's own list entry (my_list_status), so titles already on the list show it.
   // nsfw=true for the same reason as above: MAL hides ecchi titles otherwise.

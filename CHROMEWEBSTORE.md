@@ -1,6 +1,6 @@
 # Chrome Web Store Listing — AniSync
 
-> Last Updated: 2026-12-08 — describes the package built by `node scripts/build.js` (`dist/anisync-chrome-store-*.zip`).
+> Last Updated: 2026-12-28 — describes the package built by `node scripts/build.js` (`dist/anisync-chrome-store-*.zip`).
 
 ## Store Listing
 
@@ -8,7 +8,7 @@
 AniSync - Anime Tracker for MyAnimeList
 
 **Short Description** [REQUIRED]
-Automatically detects anime episodes as you watch on streaming websites and syncs your progress to MyAnimeList in the background.
+Automatically detects anime episodes as you watch on streaming websites and syncs your progress to MyAnimeList and AniList.
 
 **Detailed Description** [REQUIRED]
 AniSync is a seamless, set-it-and-forget-it anime tracker for MyAnimeList (MAL).
@@ -20,6 +20,9 @@ Key Features:
 - Smart Sync Threshold: Updates your list only when you've actually watched the episode.
 - No Account Server or Database: Your data stays client-side in your browser using official MyAnimeList OAuth 2.0 PKCE.
 - Live Status Popup: See the currently playing episode and real-time watch percentage at a glance.
+- AniList Too (Optional): Connect AniList and every change is repeated there; MyAnimeList stays the main list.
+- Start and Finish Dates: Filled in when you watch episode 1 and the last one; dates you already have are never changed.
+- Manga Chapters: Tracked on reader sites you enable.
 - My List: Change the status of any title on your MyAnimeList, or remove it, right from the popup.
 - Works on Official Services: Crunchyroll, YouTube, Netflix, HIDIVE, Bilibili, RetroCrush and Hulu out of the box; other sites only when you enable them.
 
@@ -35,7 +38,7 @@ AniSync never collects, transmits, or sells your personal browsing data. Authent
 Fun
 
 **Single Purpose** [REQUIRED]
-Automatically syncs watched anime episode progress from streaming sites to the user's MyAnimeList account.
+Automatically syncs watched anime episode and manga chapter progress from the sites the user watches or reads on to the user's MyAnimeList account and, if connected, their AniList account.
 
 **Primary Language** [REQUIRED]
 English
@@ -60,10 +63,11 @@ English
 | `storage` | permissions | Stores OAuth tokens, preferences and sync history locally; the list of sites the user enabled is kept in the user's own browser sync storage. |
 | `identity` | permissions | Opens the official MyAnimeList OAuth 2.0 login via `launchWebAuthFlow`. |
 | `notifications` | permissions | Tells the user when an episode was synced to MyAnimeList. |
-| `alarms` | permissions | Clears the toolbar badge shortly after a sync. |
+| `alarms` | permissions | Clears the toolbar badge shortly after a sync, and retries AniList changes that could not be sent. |
 | `activeTab` | permissions | When the user opens the popup, reads the current tab's address to show whether AniSync works on that site and offer to enable it. |
 | `scripting` | permissions | Registers the episode detector on sites the user explicitly enabled, and (on click) lists the page's video-player iframes so they can be included in the permission request. |
 | `https://api.myanimelist.net/*`, `https://myanimelist.net/*` | host_permissions | MyAnimeList API calls (search, update the user's list) and token exchange. |
+| `https://anilist.co/*`, `https://graphql.anilist.co/*` | host_permissions | Optional AniList account: `anilist.co` to read the login result from the tab AniSync opened, `graphql.anilist.co` for AniList's API (search, update the user's list). Only used if the user connects AniList. |
 | `https://api.aniskip.com/*` | host_permissions | Looks up when an episode's ending starts (public community timestamps) so short episodes sync even if the user skips the ending. Only the MyAnimeList anime ID, episode number and video length are sent. Can be turned off in Settings. |
 | Crunchyroll, YouTube, Netflix, HIDIVE, Bilibili, RetroCrush, Hulu | host_permissions + content_scripts | Official streaming services supported out of the box: reads the page title, episode number and `<video>` playback position. |
 | `*://*/*` | optional_host_permissions | Never granted automatically. Requested per site only when the user clicks **Enable** in the popup, through Chrome's own permission prompt; the user can revoke it at any time. |
@@ -73,8 +77,8 @@ English
 ## Privacy & Data Use
 
 ### Data Collection
-- Website Content: Only on the official services above and on sites the user explicitly enabled, the page title, episode number and video playback position are read locally to detect what is being watched.
-- User Activity: Episode watch count and anime title (transmitted solely to `api.myanimelist.net` to update the user's own list).
+- Website Content: Only on the official services above and on sites the user explicitly enabled, the page title, episode or chapter number, video playback position and reading progress are read locally to detect what is being watched or read.
+- User Activity: Episode watch count and anime title or manga chapter and title, plus start / finish dates (transmitted to `api.myanimelist.net` and, only if the user connected AniList, `graphql.anilist.co`, to update the user's own lists).
 - Enabled Sites: The domains a user enables are stored in their own browser sync storage (Chrome/Google account sync) and never sent to the developer.
 - Remote Config: None. AniSync does not download any remote configuration or code.
 - Ending Timestamps: The MyAnimeList anime ID, episode number and video length are sent to AniSkip (api.aniskip.com) to find where the ending starts. No personal data, account info or browsing history is included. Optional (Settings).

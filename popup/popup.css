@@ -81,10 +81,10 @@ body {
 .app-container {
   width: 100%;
   max-width: 440px;
-  padding: 16px;
+  padding: 12px 16px 10px;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 10px;
   margin: 0 auto;
 }
 
@@ -117,7 +117,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--border);
 }
 
@@ -572,7 +572,7 @@ input:checked + .toggle-slider:before {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-top: 10px;
+  padding-top: 8px;
   border-top: 1px solid var(--border);
   font-size: 10px;
   color: var(--text-muted);
@@ -749,10 +749,38 @@ input:checked + .toggle-slider:before {
 
 .btn-gear:hover,
 .btn-back:hover,
-body.settings-open #btn-settings,
-body.mylist-open #btn-mylist {
+body.settings-open #btn-settings {
   color: var(--text-primary);
   background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* My List: a button with its name on it (an icon alone didn't say what it opens) */
+.btn-mylist {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px 0 7px;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  border-radius: 20px;
+  background: rgba(99, 102, 241, 0.14);
+  color: #C7D2FE;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.btn-mylist:hover {
+  background: rgba(99, 102, 241, 0.28);
+  color: var(--text-primary);
+}
+
+body.mylist-open #btn-mylist {
+  border-color: var(--accent-primary);
+  background: var(--accent-primary);
+  color: var(--text-primary);
 }
 
 /* Settings and My List replace the main page instead of stretching it */
@@ -1377,11 +1405,11 @@ body:not(.mylist-open) #view-mylist {
 
 /* Current Session card: tighter, so Force Sync, the count and the status fit one row */
 .session-actions {
-  gap: 6px;
+  gap: 4px;
 }
 
 .session-actions .btn-sm {
-  padding: 0 10px;
+  padding: 0 8px;
 }
 
 .session-progress .progress-stepper {
@@ -1437,4 +1465,337 @@ body:not(.mylist-open) #view-mylist {
 
 .ml-meta .step-input {
   width: 46px;
+}
+
+/* ---------- Account cards (MyAnimeList + AniList) ---------- */
+.accounts {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* --brand: the site's colour as "r, g, b" */
+.mal-card { --brand: 79, 116, 214; --brand-solid: #2E51A2; }
+.anilist-card { --brand: 2, 169, 255; --brand-solid: #0294E0; flex-wrap: wrap; }
+
+.mal-card,
+.anilist-card {
+  position: relative;
+  overflow: hidden;
+  border-color: rgba(var(--brand), 0.28);
+  background:
+    radial-gradient(120% 160% at 0% 0%, rgba(var(--brand), 0.24) 0%, rgba(var(--brand), 0.05) 48%, transparent 75%),
+    var(--bg-secondary);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.mal-card:hover,
+.anilist-card:hover {
+  border-color: rgba(var(--brand), 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 4px 18px rgba(var(--brand), 0.16);
+}
+
+.avatar-wrap {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+}
+
+.avatar-wrap .user-avatar {
+  border: 2px solid rgba(var(--brand), 0.9);
+  box-shadow: 0 0 12px rgba(var(--brand), 0.4);
+}
+
+/* Which site it is, on the corner of the picture */
+.brand-badge {
+  position: absolute;
+  right: -5px;
+  bottom: -3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 5px;
+  border: 1.5px solid var(--bg-secondary);
+  box-sizing: content-box;
+  background: var(--brand-solid);
+  color: #fff;
+  font-size: 7.5px;
+  font-weight: 800;
+  line-height: 1;
+}
+
+.anilist-logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(145deg, #1FB6FF, #0B74D1);
+  box-shadow: 0 3px 12px rgba(var(--brand), 0.4);
+  color: #fff;
+}
+
+.accounts .user-status-text {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+/* A small light in front of the state: on = connected, amber = waiting / expired */
+.accounts .user-status-text:not(.muted)::before {
+  content: "";
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 6px currentColor;
+}
+
+.user-status-text.muted {
+  color: var(--text-secondary);
+}
+
+.user-status-text.warn {
+  color: var(--warning);
+}
+
+.btn-anilist {
+  background: linear-gradient(135deg, #0A84D6, #0567B0);
+  color: #fff;
+  box-shadow: 0 3px 10px rgba(2, 169, 255, 0.28);
+}
+
+.btn-anilist:hover {
+  background: linear-gradient(135deg, #0C90E8, #0673C4);
+  box-shadow: 0 4px 14px rgba(2, 169, 255, 0.45);
+}
+
+.btn-close {
+  margin-left: -6px;
+  margin-right: -4px;
+}
+
+.btn-close:hover {
+  color: var(--text-primary);
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.hero-card {
+  position: relative;
+}
+
+.hero-close {
+  position: absolute;
+  top: 0;
+  right: 0;
+  margin: 0;
+}
+
+/* One line in place of a closed card */
+.account-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 12px;
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.account-note.warn {
+  border-color: rgba(245, 158, 11, 0.35);
+  color: var(--warning);
+}
+
+.account-note .link-btn {
+  flex-shrink: 0;
+}
+
+.anilist-code-form,
+.anilist-error {
+  flex-basis: 100%;
+  margin: 0;
+}
+
+/* ---------- Home page: fits Chrome's 600px popup without scrolling ---------- */
+
+/* This site: name and state on one line */
+.site-card {
+  padding: 7px 12px;
+}
+
+.site-card .site-info {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.site-card .site-host {
+  font-size: 12px;
+}
+
+.site-card #site-state {
+  flex-shrink: 0;
+  max-width: 65%;
+}
+
+.accounts .user-card {
+  gap: 10px;
+  padding: 7px 10px;
+}
+
+.accounts .user-avatar {
+  width: 32px;
+  height: 32px;
+}
+
+.accounts .user-info {
+  line-height: 1.35;
+}
+
+/* Both accounts connected: next to each other */
+.accounts.side {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.accounts.side .user-card {
+  min-width: 0;
+  flex-wrap: nowrap;
+  gap: 9px;
+  padding: 7px 2px 7px 8px;
+}
+
+.accounts.side .user-avatar {
+  width: 28px;
+  height: 28px;
+}
+
+.accounts.side .user-name {
+  font-size: 12px;
+  letter-spacing: -0.1px;
+}
+
+.accounts.side .long {
+  display: none;
+}
+
+.accounts.side .btn-icon {
+  flex-shrink: 0;
+  margin-left: -5px;
+  padding: 5px;
+}
+
+/* Nothing synced yet: one line */
+#recent-section.is-empty {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+}
+
+#recent-section.is-empty .empty-state-sm {
+  padding: 0;
+}
+
+/* Three slim rows. When the rest of the page is tall, this list gets shorter (it scrolls by
+   itself), so the page doesn't have to */
+.recent-list {
+  gap: 5px;
+  max-height: 136px;
+}
+
+.recent-item {
+  flex-shrink: 0;
+  padding: 4px 8px;
+}
+
+.recent-thumb {
+  width: 23px;
+  height: 32px;
+}
+
+.recent-info {
+  line-height: 1.35;
+}
+
+@media (max-width: 499px) {
+  body:not(.settings-open):not(.mylist-open) .app-container {
+    max-height: 600px;
+  }
+
+  .app-container > * {
+    flex-shrink: 0;
+  }
+
+  .app-container > #view-logged-in {
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  body:not(.settings-open):not(.mylist-open) #view-logged-in {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  #view-logged-in > .section {
+    flex-shrink: 0;
+  }
+
+  #view-logged-in > #recent-section {
+    flex-shrink: 1;
+    min-height: 0;
+  }
+
+  #recent-section:not(.is-empty) .recent-list {
+    min-height: 42px;
+  }
+}
+
+/* My List: which list(s) a title is on */
+.ml-meta.has-source {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px 6px;
+}
+
+.ml-sources {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.src-badge {
+  padding: 2px 5px;
+  border-radius: 4px;
+  background: #2E51A2;
+  color: #fff;
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1.2;
+  text-decoration: none;
+}
+
+.src-badge.al {
+  background: #0277B8;
+}
+
+.src-badge:hover,
+.src-badge:focus-visible {
+  filter: brightness(1.25);
+}
+
+.ml-al-error {
+  padding: 4px;
+  color: var(--warning);
 }

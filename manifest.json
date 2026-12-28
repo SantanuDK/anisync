@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "AniSync - Anime Tracker for MyAnimeList",
-  "version": "1.5.1",
-  "description": "Automatically detects the anime and episode you are watching on streaming sites and syncs your progress to MyAnimeList.",
+  "version": "1.7.2",
+  "description": "Automatically detects the anime and episode you are watching on streaming sites and syncs your progress to MyAnimeList and AniList.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
@@ -29,6 +29,8 @@
     "https://api.myanimelist.net/*",
     "https://myanimelist.net/*",
     "https://api.aniskip.com/*",
+    "https://anilist.co/*",
+    "https://graphql.anilist.co/*",
     "*://*.crunchyroll.com/*",
     "*://*.youtube.com/*",
     "*://*.netflix.com/*",
@@ -54,7 +56,7 @@
         "*://*.hulu.com/*"
       ],
       "js": ["content/detector.js"],
-      "run_at": "document_idle",
+      "run_at": "document_start",
       "all_frames": true
     }
   ],

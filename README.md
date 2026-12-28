@@ -14,12 +14,14 @@
 - **📊 Popup**:
   - Live episode progress bar and a **Force Sync Now** button.
   - Change your MyAnimeList status (Watching, Completed, On-Hold, Dropped, Plan to Watch) or remove the title from your list, right from the Current Session card.
-  - **My List** page (list icon in the header): your anime or manga list by status, most recently updated first, where you can change the status of any title or remove it.
+  - **My List** page (**My List** button in the header): your anime or manga list by status, most recently updated first, where you can change the status of any title or remove it. Small **MAL** / **AniList** labels show which list each title is on (click one to open its page there). With AniList connected, titles that are only on AniList are listed too, and changing them changes AniList only.
   - **Add any title** from the search box at the top of My List: type at least 3 letters, then **+ Add** puts the anime (or manga, on the Manga tab) straight on Watching, Completed, On-Hold, Dropped or Plan to Watch. Titles already on your list show their status instead. Completed also sets the episode / chapter count to the total.
   - **Episode count with − / +**, like on MyAnimeList: on the Current Session card and on every My List row. Quick clicks are saved as one change; click the number to type one (Enter saves, Escape cancels). Planned titles move to Watching / Reading with the first episode or chapter, and reaching the last one offers **Mark completed**. Completed titles keep their full count (change the status first to edit it). Lowering the count by hand never blocks a later auto-sync.
   - Recent sync history with links to the MAL entries.
   - Settings on their own page behind the ⚙ icon: watch threshold (50% - 95%), notifications and other options.
 - **📖 Manga Too**: chapters are tracked on manga readers you enable.
+- **📅 Start and finish dates**: watching episode 1 (or reading chapter 1) fills in today as the start date, and finishing the last one fills in the finish date, on MyAnimeList and AniList. Start in the middle and the start date stays empty, because the real day isn't known. Dates you already have are never changed, and changes made by hand in the popup or rewatches don't get any. Turn it off in **Settings (⚙) → Fill In Start & Finish Dates**.
+- **🔁 AniList too (optional)**: connect AniList in the popup and every change AniSync makes on MyAnimeList is repeated there: episodes, chapters, status, − / +, rewatches, remove and undo. MyAnimeList stays the main list (you need it logged in). Auto-sync never moves AniList backwards, and if AniList can't be reached the change waits and is sent later; MyAnimeList syncing is never held up by it. Manga that MyAnimeList doesn't have (common for Chinese and Korean ones) is found by title and saved on AniList alone. Not using AniList? Close its card with ✕; Settings brings it back.
 
 ---
 
@@ -30,6 +32,8 @@ AniSync needs a MyAnimeList API Client ID. **Please register your own**: everyth
 1. Go to [myanimelist.net/apiconfig](https://myanimelist.net/apiconfig) → **Create ID**. App Type: **other** (public PKCE client, no secret needed).
 2. Copy `background/private-config.example.js` to `background/private-config.js` and put your Client ID in `malClientId`.
 3. Add `https://<extension-id>.chromiumapp.org/` to the MAL app's **App Redirect URLs** (the popup shows the exact address if MAL refuses the login).
+
+**Optional, for AniList:** go to [anilist.co/settings/developer](https://anilist.co/settings/developer) → **Create New Client**, any name, Redirect URL exactly `https://anilist.co/api/v2/oauth/pin`. Put its ID (a number) in `anilistClientId`; the secret isn't needed. Without it the AniList card stays hidden. AniList logins last one year, then the popup asks to reconnect.
 
 `private-config.js` is git-ignored, so your Client ID never ends up in the repository. Any *built* extension still contains its Client ID (the browser needs it to log in); that's normal for public PKCE clients and gives no access to your MAL account.
 
@@ -74,8 +78,8 @@ If MyAnimeList can't be reached, simpler fixed rules are used as a fallback.
 On manga readers you enable, AniSync tracks chapters:
 
 1. **Which chapter?** From the URL (`/chapter-12`, `/ch-12.5`, `/c12`, `?chapter=12`) or the page title / heading (`One Piece Chapter 1100`).
-2. **Reached the end:** scrolling to the end of the chapter after at least 20 seconds of active reading (idle tabs don't count).
-3. **Moved on:** going from chapter N to N+1 (or N.5) of the same manga after at least 20 seconds on N counts N. Jumping ahead (13 → 20) does not.
+2. **Reached the end:** scrolling to the end of the chapter after at least 20 seconds of active reading (idle tabs don't count). Fast readers: 3 seconds is enough when at least half of the chapter really scrolled past; jumping straight to the end still needs the 20 seconds.
+3. **Moved on:** going from chapter N to N+1 (or N.5) of the same manga after at least 20 seconds on N counts N, or after 3 seconds if at least half of it scrolled past (page by page: 8 pages turned). Jumping ahead (13 → 20) does not.
 4. **MyAnimeList rules:** decimal chapters count as the whole chapter before them (10.5 → 10), progress never moves backwards, chapters past MAL's chapter count are refused, and the status becomes Reading / Completed. On a tie, a manga beats a light novel with the same title.
 5. **Wrong match?** The popup shows which MAL entry was matched; **Wrong match?** lets you paste the correct MAL link, and that title then always uses it (works for anime too).
 
@@ -105,6 +109,7 @@ Turn it off with **Settings (⚙) → Track Manga**.
 │   ├── edition.js                 # Built-in site list and content-script mode
 │   ├── private-config.example.js  # Template for your git-ignored private-config.js
 │   ├── mal-client.js              # MyAnimeList API client (OAuth 2.0 PKCE)
+│   ├── anilist-client.js          # AniList login and repeating MyAnimeList changes there
 │   └── service-worker.js          # Syncs, enabled sites, notifications
 ├── content/
 │   └── detector.js                # Video / manga reader observer and title detection

@@ -9,6 +9,7 @@ if (typeof importScripts === 'function') {
   }
   importScripts('edition.js');
   importScripts('mal-client.js');
+  importScripts('anilist-client.js');
 }
 
 const LEGACY_DYNAMIC_SCRIPT_ID = 'anisync-dynamic-detector';
@@ -142,7 +143,9 @@ const DEFAULT_SETTINGS = {
   // Off by default: marks Rewatching / Rereading on MAL and counts finished rewatches
   trackRewatches: false,
   // On by default: episodes the site shortened (e.g. adult scenes cut) still count
-  syncShortVersions: true
+  syncShortVersions: true,
+  // On by default: today's date on first / last episodes AniSync saw being watched
+  fillDates: true
 };
 
 // ---------- Supported site list ----------
@@ -269,7 +272,7 @@ async function doSyncUserSiteScripts() {
     id: USER_SITES_SCRIPT_ID,
     matches: [...matches],
     js: ['content/detector.js'],
-    runAt: 'document_idle',
+    runAt: 'document_start',
     allFrames: true
   }]);
 }
@@ -413,11 +416,14 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.runtime.onStartup.addListener(() => {
   loadSiteList();
   syncUserSiteScripts();
+  aniListClient.retryPending();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'CLEAR_BADGE') {
     chrome.action.setBadgeText({ text: '' });
+  } else if (alarm.name === ANILIST_RETRY_ALARM) {
+    aniListClient.retryPending();
   }
 });
 
@@ -466,11 +472,125 @@ if (malClient.authFlow === 'tab' && MAL_CONFIG.TAB_REDIRECT_URI) {
   });
 }
 
+// ---------- AniList ----------
+
+// AniList login (every browser): its tab ends on AniList's pin page, whose address carries
+// the access token. Registered at top level so it also wakes a suspended background.
+if (aniListClient.configured) {
+  chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    const url = changeInfo.url;
+    if (!url || !url.startsWith(ANILIST_CONFIG.REDIRECT_URL)) return;
+
+    aniListClient.completeLoginFromTab(tabId, url).then(async (user) => {
+      if (!user) return;
+      chrome.tabs.remove(tabId).catch(() => {});
+      await flashBadge('OK');
+      await showNotification('AniSync', `Connected to AniList as ${user.name}.`);
+    }).catch((err) => {
+      console.error('[AniSync] AniList login failed:', err);
+    });
+  });
+}
+
+// Repeat an auto-sync on AniList. result.aniList is what MAL has now: { id, n, total, status }
+// or, for a rewatch, { id, n, total, phase }. Also runs when MAL was already up to date, so
+// AniList catches up. The MAL result is passed on unchanged whatever AniList says.
+async function mirrorSync(kind, result) {
+  const m = result?.aniList;
+  if (!m) return result;
+  const { settings } = await chrome.storage.local.get('settings');
+  const { aniList, ...rest } = result;
+  await aniListClient.mirror(kind, m.id, m.phase
+    ? { type: 'repeat', phase: m.phase, n: m.n, total: m.total }
+    : { type: 'progress', n: m.n, total: m.total, status: m.status, autoStatus: settings?.autoUpdateStatus !== false, ...m.dates });
+  return rest;
+}
+
+// Repeat a change made in the popup. The reply gets `anilist`: null when not connected
+async function mirrorEdit(kind, id, type, reply) {
+  const r = await aniListClient.mirror(kind, id, { type, n: reply.progress || 0, total: reply.total || 0, status: reply.status });
+  return { ...reply, anilist: r && { ok: r.ok, waiting: !!r.waiting, error: r.error || null } };
+}
+
+// ---------- Titles only AniList has (My List) ----------
+// Their ID is "al" + AniList's ID. Changes made in the popup go to AniList alone.
+
+const LIST_STATUSES = {
+  anime: ['watching', 'completed', 'on_hold', 'dropped', 'plan_to_watch'],
+  manga: ['reading', 'completed', 'on_hold', 'dropped', 'plan_to_read']
+};
+const isAniListId = (id) => /^al\d+$/.test(String(id));
+
+// For My List: which MAL titles are on AniList too, and the ones that are only there
+async function getAniListForMyList(kind, status) {
+  const { connected, expired } = await aniListClient.getStatus();
+  if (expired) return { connected: false, error: 'Your AniList login has expired' };
+  if (!connected) return { connected: false };
+  const entries = await aniListClient.getList(kind);
+  const both = {};
+  for (const e of entries) if (e.malId) both[e.malId] = e.id;
+  const candidates = entries.filter(e => e.status === status);
+  const onMal = candidates.some(e => e.malId) ? await malClient.getListIds(kind) : new Set();
+  const items = candidates.filter(e => !onMal.has(e.malId)).map(e => ({ ...e, id: `al${e.id}` }));
+  return { connected: true, both, items };
+}
+
+async function editAniListOnly(type, { kind, malId: id, progress, status }) {
+  const k = kind === 'manga' ? 'manga' : 'anime';
+  const removedKey = `${k}:${id}`;
+  const send = async (job) => {
+    const r = await aniListClient.mirror(k, id, job);
+    if (!r) throw new Error('AniList is not connected');
+    if (!r.ok && !r.waiting) throw new Error(r.error || 'AniList did not accept the change');
+    return { r, anilist: { ok: r.ok, waiting: !!r.waiting, error: r.error || null } };
+  };
+  const reply = (now, anilist) => ({ success: true, onList: true, removed: false, repeating: false, ...now, anilist });
+
+  if (type === 'UNDO_REMOVE') {
+    const snapshot = (await getRemovedEntries())[removedKey]?.aniListSnapshot;
+    if (!snapshot) throw new Error('Nothing to undo');
+    const { anilist } = await send({ type: 'restore', snapshot });
+    await forgetRemovedEntry(k, id);
+    return reply({ status: malStatusOf(k, snapshot.status), repeating: snapshot.status === 'REPEATING', progress: snapshot.progress || 0 }, anilist);
+  }
+
+  if (type === 'REMOVE_FROM_LIST') {
+    const { r, anilist } = await send({ type: 'remove' });
+    const map = await getRemovedEntries();
+    map[removedKey] = { snapshot: null, aniListSnapshot: r.snapshot || null, removedAt: Date.now() };
+    await recentStore.set({ removed_entries: map });
+    return { success: true, onList: false, status: null, repeating: false, removed: true, canUndo: !!r.snapshot, anilist };
+  }
+
+  const now = await aniListClient.readOwn(k, id);
+  if (type === 'SET_LIST_STATUS') {
+    if (!LIST_STATUSES[k].includes(status)) throw new Error('Invalid list status');
+    const n = status === 'completed' && now.total > 0 ? now.total : now.progress;
+    const { anilist } = await send({ type: 'status', status, n, total: now.total });
+    await forgetRemovedEntry(k, id);
+    return reply({ status, progress: n, total: now.total }, anilist);
+  }
+
+  // SET_PROGRESS: the same rules as for MAL titles
+  const unit = k === 'manga' ? 'chapters' : 'episodes';
+  if (!Number.isInteger(progress) || progress < 0 || progress > 99999) throw new Error('Invalid episode count');
+  if (!now.status) throw new Error('Add it to your list first');
+  if (now.status === 'completed') throw new Error(`It's Completed: change its status first to edit the ${unit}`);
+  if (now.total > 0 && progress > now.total) throw new Error(`It has only ${now.total} ${unit}`);
+  const next = progress > 0 && now.status.startsWith('plan_to_') ? LIST_STATUSES[k][0] : now.status;
+  const { anilist } = await send({ type: 'count', n: progress, total: now.total, status: next });
+  return reply({ status: next, progress, total: now.total }, anilist);
+}
+
 // ---------- Messaging ----------
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   (async () => {
     try {
+      if (['SET_PROGRESS', 'SET_LIST_STATUS', 'REMOVE_FROM_LIST', 'UNDO_REMOVE'].includes(message.type) && isAniListId(message.data?.malId)) {
+        sendResponse(await editAniListOnly(message.type, message.data));
+        return;
+      }
       switch (message.type) {
         case 'LOGIN': {
           const result = await malClient.login();
@@ -491,6 +611,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           break;
         }
 
+        // ----- AniList account (popup) -----
+
+        case 'ANILIST_LOGIN': {
+          await aniListClient.login();
+          sendResponse({ success: true });
+          break;
+        }
+
+        // The code from AniList's page, pasted by hand (if the tab wasn't read by itself)
+        case 'ANILIST_CODE': {
+          const user = await aniListClient.connect(message.data?.code);
+          sendResponse({ success: true, user });
+          break;
+        }
+
+        case 'ANILIST_LOGOUT': {
+          await aniListClient.disconnect();
+          sendResponse({ success: true });
+          break;
+        }
+
         case 'GET_STATUS': {
           const { mal_tokens, mal_user_profile, settings, current_playback, current_reading, site_list_meta } =
             await chrome.storage.local.get([
@@ -506,6 +647,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           sendResponse({
             success: true,
             isLoggedIn,
+            anilist: await aniListClient.getStatus(),
             profile: mal_user_profile || null,
             settings: { ...DEFAULT_SETTINGS, ...(settings || {}) },
             recentSyncs: await getRecentSyncs(),
@@ -713,9 +855,20 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             progress: (k === 'manga' ? ls.num_chapters_read : ls.num_episodes_watched) || 0,
             total: (k === 'manga' ? node.num_chapters : node.num_episodes) || 0,
             score: ls.score || 0,
+            updatedAt: Date.parse(ls.updated_at) || 0,
             repeating: ls.is_rewatching === true || ls.is_rereading === true
           })).filter(item => item.id > 0);
           sendResponse({ success: true, items, hasMore: !!data.paging?.next });
+          break;
+        }
+
+        // My List: what AniList adds to it (asked separately, so it can't hold up MAL's list)
+        case 'GET_ANILIST_LIST': {
+          const k = message.data?.kind === 'manga' ? 'manga' : 'anime';
+          if (!LIST_STATUSES[k].includes(message.data?.status)) throw new Error('Invalid list status');
+          // Offline or busy is normal: the popup says so, and shows MAL's list alone
+          const part = await getAniListForMyList(k, message.data.status).catch((err) => ({ connected: true, error: err.message }));
+          sendResponse({ success: true, ...part });
           break;
         }
 
@@ -783,7 +936,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
           const result = await malClient.patchListStatus(k, id, fields);
           await forgetSyncMarkers(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(result, false, k, total || 0) });
+          sendResponse(await mirrorEdit(k, id, 'count', { success: true, ...listStatusForPopup(result, false, k, total || 0) }));
           break;
         }
 
@@ -806,7 +959,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const result = await malClient.patchListStatus(k, id, fields);
           // Picking a status puts a removed entry back under auto-sync
           await forgetRemovedEntry(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(result, false, k, total) });
+          sendResponse(await mirrorEdit(k, id, 'status', { success: true, ...listStatusForPopup(result, false, k, total) }));
           break;
         }
 
@@ -830,12 +983,24 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const map = await getRemovedEntries();
           map[`${k}:${id}`] = { snapshot, removedAt: Date.now() };
           await recentStore.set({ removed_entries: map });
+          // Same on AniList; its own entry (score, notes, ...) is kept for Undo too
+          const onAniList = await aniListClient.mirror(k, id, { type: 'remove' });
+          if (onAniList?.snapshot) {
+            const latest = await getRemovedEntries();
+            if (latest[`${k}:${id}`]) {
+              latest[`${k}:${id}`].aniListSnapshot = onAniList.snapshot;
+              await recentStore.set({ removed_entries: latest });
+            }
+          }
           // The "already synced up to N" marker no longer matches the list: if the user
           // adds it back, the next episode / chapter must reach MAL again
           const title = (message.data?.title || '').toLowerCase().trim();
           if (title) await chrome.storage.local.remove(`${k === 'manga' ? MANGA_MARKER_PREFIX : ANIME_MARKER_PREFIX}${title}`);
           await forgetSyncMarkers(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(null, true, k), canUndo: !!snapshot });
+          sendResponse({
+            success: true, ...listStatusForPopup(null, true, k), canUndo: !!snapshot,
+            anilist: onAniList && { ok: onAniList.ok, waiting: !!onAniList.waiting, error: onAniList.error || null }
+          });
           break;
         }
 
@@ -844,7 +1009,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const k = kind === 'manga' ? 'manga' : 'anime';
           const id = parseInt(malId, 10);
           const map = await getRemovedEntries();
-          const snapshot = map[`${k}:${id}`]?.snapshot;
+          const { snapshot, aniListSnapshot } = map[`${k}:${id}`] || {};
           if (!snapshot) throw new Error('Nothing to undo');
 
           let result;
@@ -856,7 +1021,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             result = await malClient.patchListStatus(k, id, listStatusToFields(k, snapshot, false));
           }
           await forgetRemovedEntry(k, id);
-          sendResponse({ success: true, ...listStatusForPopup(result, false, k) });
+          const reply = { success: true, ...listStatusForPopup(result, false, k) };
+          if (aniListSnapshot) {
+            const r = await aniListClient.mirror(k, id, { type: 'restore', snapshot: aniListSnapshot });
+            sendResponse({ ...reply, anilist: r && { ok: r.ok, waiting: !!r.waiting, error: r.error || null } });
+          } else {
+            sendResponse(await mirrorEdit(k, id, 'status', reply));
+          }
           break;
         }
 
@@ -1039,9 +1210,17 @@ function handleSyncEpisode(animeTitle, episodeNumber, malId = null) {
   if (inFlightSyncs.has(key)) return inFlightSyncs.get(key);
 
   const promise = doSyncEpisode(animeTitle, episodeNumber, malId)
+    .then((result) => mirrorSync('anime', result))
     .finally(() => inFlightSyncs.delete(key));
   inFlightSyncs.set(key, promise);
   return promise;
+}
+
+// MAL needs nothing (marker), but AniList may be behind. Old markers don't say which entry
+// they are for, and a title removed this session stays removed.
+async function markerForAniList(kind, marker) {
+  if (!(marker?.id > 0) || await isRemovedEntry(kind, marker.id)) return null;
+  return { id: marker.id, n: marker.n };
 }
 
 // Decide which list status to send, or null to leave it unchanged.
@@ -1060,6 +1239,38 @@ function decideStatus(listStatus, ep, totalEpisodes, autoUpdateStatus, activeSta
   return null;
 }
 
+// ---------- Start / finish dates ----------
+// Only for what was really watched / read (auto-sync), never for popup changes: the start date
+// with episode 1, the finish date when auto-sync completes the title. Somebody who starts in the
+// middle gets no start date (unknown), and a date that is already there is never changed.
+
+// The user's own day, as MAL writes it: "2026-12-27"
+function todayDate() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// After MAL accepted episode / chapter n. before = the list entry as it was, status = the one
+// just sent (null = unchanged). Returns the dates for AniList.
+async function fillDates(kind, id, before, n, status, settings) {
+  if (settings.fillDates === false) return {};
+  const started = n === 1;
+  const finished = status === 'completed' && before?.status !== 'completed';
+  const fields = {};
+  if (started && !before?.start_date) fields.start_date = todayDate();
+  if (finished && !before?.finish_date) fields.finish_date = todayDate();
+  if (Object.keys(fields).length) {
+    // A request of its own: MAL's documentation doesn't list these two fields for updates, so
+    // a refusal must not cost the episode
+    await malClient.patchListStatus(kind, id, fields)
+      .catch((err) => console.warn('[AniSync] MAL did not take the dates:', err.message));
+  }
+  return {
+    ...(started && { startedOn: before?.start_date || fields.start_date }),
+    ...(finished && { finishedOn: before?.finish_date || fields.finish_date })
+  };
+}
+
 async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
   const token = await malClient.getValidAccessToken();
   if (!token) {
@@ -1075,10 +1286,11 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
   const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
 
   const syncLockKey = `${ANIME_MARKER_PREFIX}${animeTitle.toLowerCase().trim()}`;
-  const lastSyncedEpisode = markerNumber((await chrome.storage.local.get(syncLockKey))[syncLockKey]);
+  const marker = (await chrome.storage.local.get(syncLockKey))[syncLockKey];
+  const lastSyncedEpisode = markerNumber(marker);
   // With rewatch tracking on, a completed show must still reach MAL (to mark the rewatch)
   if (!s.trackRewatches && lastSyncedEpisode && lastSyncedEpisode >= ep) {
-    return { success: true, alreadySynced: true, message: `Episode ${ep} already synced.` };
+    return { success: true, alreadySynced: true, message: `Episode ${ep} already synced.`, aniList: await markerForAniList('anime', marker) };
   }
 
   const anime = await malClient.resolveAnime(animeTitle, malId);
@@ -1104,13 +1316,14 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
   const currentMALWatched = listStatus?.num_episodes_watched || 0;
   if (currentMALWatched >= ep) {
     await chrome.storage.local.set({ [syncLockKey]: { n: currentMALWatched, id: anime.id } });
-    return { success: true, alreadySynced: true, message: `MAL is already at episode ${currentMALWatched}.` };
+    return { success: true, alreadySynced: true, message: `MAL is already at episode ${currentMALWatched}.`, aniList: { id: anime.id, n: currentMALWatched, total: totalEpisodes, status: listStatus?.status } };
   }
 
   const status = decideStatus(listStatus, ep, totalEpisodes, s.autoUpdateStatus !== false);
 
   const updateResult = await malClient.updateWatchProgress(anime.id, ep, status);
   await chrome.storage.local.set({ [syncLockKey]: { n: ep, id: anime.id } });
+  const dates = await fillDates('anime', anime.id, listStatus, ep, status, s);
 
   const recent_syncs = await getRecentSyncs();
   const syncRecord = {
@@ -1130,7 +1343,7 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
     `Updated ${anime.title} to Episode ${ep} on MyAnimeList.`
   );
 
-  return { success: true, anime, updateResult };
+  return { success: true, anime, updateResult, aniList: { id: anime.id, n: ep, total: totalEpisodes, status: updateResult?.status || status || listStatus?.status, dates } };
 }
 
 // ---------- Manga (chapters) ----------
@@ -1142,9 +1355,34 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null) {
 // whole chapter before them, because MyAnimeList only counts whole chapters, and
 // progress on MAL never moves backwards.
 
-// Moving on to the next chapter only counts the previous one after this much reading
+// Moving on to the next chapter only counts the previous one after this much reading, or
+// when the detector saw most of it pass the screen (readThrough: fast readers)
 const NEXT_CHAPTER_MIN_SECONDS = 20;
+// Page-by-page readers: this many pages in at least this many seconds (as in the detector)
+const FAST_READ_PAGES = 8;
+const FAST_READ_SECONDS = 3;
 const NEXT_CHAPTER_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+// Is MAL's match really this manga? Two different ones can share a name ("Spring Is Coming"
+// is a 106-chapter manhua, and another name of a 4-chapter manga on MAL).
+async function checkMangaMatch(title, pageMalId, manga, chapter) {
+  if (!manga || !(chapter >= 1)) return { wrong: !manga, doubtful: false };
+  const info = await malClient.getMangaInfo(manga.id);
+  const wrong = info.numChapters > 0 && chapter > info.numChapters;
+  // Found by title only, and the title is just one of its other names
+  const doubtful = Number(pageMalId) !== manga.id &&
+    Math.max(0, ...(info.names || []).slice(0, 2).map(n => malClient._similarity(title, n))) < 0.9;
+  if (!wrong && !doubtful) return { wrong, doubtful };
+  const byHand = !!(await malClient.getOverride('manga', title));
+  const listed = !byHand && !!(await malClient.getMangaListStatus(manga.id)).listStatus?.status;
+  return { wrong, doubtful, byHand, listed };
+}
+
+// The AniList entry to use when MAL doesn't have the manga (needs a connected AniList)
+async function findOnAniListInstead(title, chapter, { wrong, doubtful, byHand, listed }) {
+  if (byHand || listed || !(chapter >= 1) || !(wrong || doubtful)) return null;
+  return aniListClient.findMissingManga(title, chapter, { mainOnly: !wrong });
+}
 
 async function buildMangaPlan(mangaTitle, chapterNumber, malId = null) {
   if (!mangaTitle) return { available: false, reason: 'missing data' };
@@ -1156,17 +1394,32 @@ async function buildMangaPlan(mangaTitle, chapterNumber, malId = null) {
   if (!token) return { available: false, reason: 'not logged in' };
 
   const manga = await malClient.resolveManga(mangaTitle, malId);
-  if (!manga) return { available: true, eligible: false, reason: 'no confident MyAnimeList match' };
-
   const chapter = Math.floor(Number(chapterNumber));
+  const check = await checkMangaMatch(mangaTitle, malId, manga, chapter);
+  let instead;
+  try {
+    instead = await findOnAniListInstead(mangaTitle, chapter, check);
+  } catch (err) {
+    return { available: false, reason: err.message }; // asked again later
+  }
+  const onAniList = (al) => ({ available: true, eligible: true, malId: null, malTitle: null, aniList: { id: al.id, title: al.title }, chapter });
+  if (!manga) {
+    return instead ? onAniList(instead)
+      : { available: true, eligible: false, reason: 'MyAnimeList doesn\'t seem to have this manga' };
+  }
+
   if (!(chapter >= 1)) {
     return { available: true, eligible: false, malId: manga.id, malTitle: manga.title, reason: 'no chapter number on the page' };
   }
   const info = await malClient.getMangaInfo(manga.id);
+  if (instead) return onAniList(instead);
   if (info.numChapters > 0 && chapter > info.numChapters) {
+    // On the list already, or picked by hand: it is the right one, just with more chapters here
+    const right = check.listed || check.byHand;
     return {
-      available: true, eligible: false, malId: manga.id, malTitle: manga.title,
-      reason: `${manga.title} has only ${info.numChapters} chapters`
+      available: true, eligible: false, malId: right ? manga.id : null, malTitle: right ? manga.title : null,
+      reason: right ? `${manga.title} has only ${info.numChapters} chapters on MyAnimeList`
+        : `the closest title on MyAnimeList, "${manga.title}", has only ${info.numChapters} chapters, so it's another manga`
     };
   }
   return {
@@ -1180,8 +1433,17 @@ async function buildMangaPlan(mangaTitle, chapterNumber, malId = null) {
   };
 }
 
-async function handleReadingStatus(data) {
-  const { mangaTitle, chapterNumber, malId, malTitle, progress, activeSeconds, site, eligible } = data;
+// One report at a time: the last one of a chapter and the first one of the next arrive
+// together, and each has to see what the one before it saved
+let readingQueue = Promise.resolve();
+function handleReadingStatus(data) {
+  const run = readingQueue.then(() => saveReadingStatus(data));
+  readingQueue = run.catch(() => {});
+  return run;
+}
+
+async function saveReadingStatus(data) {
+  const { mangaTitle, chapterNumber, malId, malTitle, progress, activeSeconds, readThrough, visit, pagesShown, site, eligible, aniList, reason } = data;
   const chapter = Number(chapterNumber);
   if (!mangaTitle || !(chapter >= 0)) return;
   const { current_reading: prev } = await chrome.storage.local.get('current_reading');
@@ -1189,16 +1451,34 @@ async function handleReadingStatus(data) {
   const sameManga = !!prev && normTitle(prev.mangaTitle) === normTitle(mangaTitle);
   const sameChapter = sameManga && Number(prev.chapterNumber) === chapter;
 
+  // Some readers load a new web page for every comic page, and each one starts counting at
+  // zero: add this visit to the earlier ones of the same chapter
+  const recent = sameChapter && Date.now() - (prev.updatedAt || 0) < NEXT_CHAPTER_WINDOW_MS;
+  const earlier = !recent ? { seconds: 0, pages: 0 }
+    : prev.visit === visit ? (prev.earlier || { seconds: 0, pages: 0 })
+    : { seconds: prev.activeSeconds || 0, pages: prev.pagesShown || 0 };
+  const seconds = earlier.seconds + (activeSeconds || 0);
+  const pages = earlier.pages + (pagesShown || 0);
+  const keep = sameChapter && eligible == null;
+
   await chrome.storage.local.set({
     current_reading: {
       mangaTitle,
       chapterNumber: chapter,
-      malId: malId || null,
-      malTitle: malTitle || null,
+      // Lookup not finished yet (eligible null): keep what an earlier visit found
+      malId: malId || (keep && prev.malId) || null,
+      malTitle: malTitle || (keep && prev.malTitle) || null,
+      aniList: aniList || (keep && prev.aniList) || null, // { id, title }: only AniList has it
+      reason: reason || null,
       progress: Math.min(100, Math.max(0, Math.round(progress || 0))),
       maxProgress: Math.max(progress || 0, sameChapter ? (prev.maxProgress || 0) : 0),
-      activeSeconds: Math.max(activeSeconds || 0, sameChapter ? (prev.activeSeconds || 0) : 0),
-      eligible: !!eligible,
+      activeSeconds: seconds,
+      pagesShown: pages,
+      visit: visit || null,
+      earlier,
+      readThrough: !!readThrough || (sameChapter && !!prev.readThrough) ||
+        (pages >= FAST_READ_PAGES && seconds >= FAST_READ_SECONDS),
+      eligible: eligible == null ? null : !!eligible, // null = not known yet
       site,
       updatedAt: Date.now()
     }
@@ -1209,8 +1489,8 @@ async function handleReadingStatus(data) {
   const prevChapter = Number(prev?.chapterNumber);
   if (sameManga && !sameChapter &&
       chapter > prevChapter && chapter <= prevChapter + 1 &&
-      prev.eligible &&
-      (prev.activeSeconds || 0) >= NEXT_CHAPTER_MIN_SECONDS &&
+      prev.eligible !== false && // not known yet: doSyncChapter checks it all again
+      ((prev.activeSeconds || 0) >= NEXT_CHAPTER_MIN_SECONDS || prev.readThrough) &&
       Date.now() - (prev.updatedAt || 0) < NEXT_CHAPTER_WINDOW_MS) {
     handleSyncChapter(prev.mangaTitle, prevChapter, prev.malId).catch((err) => {
       console.warn('[AniSync] Next-chapter sync failed:', err.message);
@@ -1218,11 +1498,18 @@ async function handleReadingStatus(data) {
   }
 }
 
+// Chapters are saved one after the other: two at once could both read the old count and
+// then finish in the wrong order, leaving MAL on the lower chapter
+let chapterQueue = Promise.resolve();
+
 function handleSyncChapter(mangaTitle, chapterNumber, malId = null) {
   const key = `manga#${(mangaTitle || '').toLowerCase().trim()}#${Math.floor(Number(chapterNumber))}`;
   if (inFlightSyncs.has(key)) return inFlightSyncs.get(key);
 
-  const promise = doSyncChapter(mangaTitle, chapterNumber, malId)
+  const saved = chapterQueue.then(() => doSyncChapter(mangaTitle, chapterNumber, malId));
+  chapterQueue = saved.catch(() => {});
+  const promise = saved
+    .then((result) => mirrorSync('manga', result))
     .finally(() => inFlightSyncs.delete(key));
   inFlightSyncs.set(key, promise);
   return promise;
@@ -1240,12 +1527,15 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
   if (!mangaTitle || !(ch >= 1)) return { success: false, error: 'Invalid title or chapter number' };
 
   const syncLockKey = `${MANGA_MARKER_PREFIX}${mangaTitle.toLowerCase().trim()}`;
-  const lastSyncedChapter = markerNumber((await chrome.storage.local.get(syncLockKey))[syncLockKey]);
+  const marker = (await chrome.storage.local.get(syncLockKey))[syncLockKey];
+  const lastSyncedChapter = markerNumber(marker);
   if (!s.trackRewatches && lastSyncedChapter && lastSyncedChapter >= ch) {
-    return { success: true, alreadySynced: true, message: `Chapter ${ch} already synced.` };
+    return { success: true, alreadySynced: true, message: `Chapter ${ch} already synced.`, aniList: await markerForAniList('manga', marker) };
   }
 
   const manga = await malClient.resolveManga(mangaTitle, malId);
+  const instead = await findOnAniListInstead(mangaTitle, ch, await checkMangaMatch(mangaTitle, malId, manga, ch));
+  if (instead) return saveOnAniListOnly(instead, ch, s);
   if (!manga) return { success: false, error: `No confident match for "${mangaTitle}" on MyAnimeList` };
   if (await isRemovedEntry('manga', manga.id)) {
     return { success: true, alreadySynced: true, removed: true, message: `${manga.title} was removed from your list this session, so it isn't synced.` };
@@ -1265,12 +1555,13 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
   const currentRead = listStatus?.num_chapters_read || 0;
   if (currentRead >= ch) {
     await chrome.storage.local.set({ [syncLockKey]: { n: currentRead, id: manga.id } });
-    return { success: true, alreadySynced: true, message: `MAL is already at chapter ${currentRead}.` };
+    return { success: true, alreadySynced: true, message: `MAL is already at chapter ${currentRead}.`, aniList: { id: manga.id, n: currentRead, total: totalChapters, status: listStatus?.status } };
   }
 
   const status = decideStatus(listStatus, ch, totalChapters, s.autoUpdateStatus !== false, 'reading');
   const updateResult = await malClient.updateReadProgress(manga.id, ch, status);
   await chrome.storage.local.set({ [syncLockKey]: { n: ch, id: manga.id } });
+  const dates = await fillDates('manga', manga.id, listStatus, ch, status, s);
 
   const recent_syncs = await getRecentSyncs();
   const syncRecord = {
@@ -1287,7 +1578,32 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null) {
   await flashBadge(`C${ch}`);
   await showNotification('AniSync: Progress Synced!', `Updated ${manga.title} to Chapter ${ch} on MyAnimeList.`);
 
-  return { success: true, manga, updateResult };
+  return { success: true, manga, updateResult, aniList: { id: manga.id, n: ch, total: totalChapters, status: updateResult?.status || status || listStatus?.status, dates } };
+}
+
+// A manga MAL doesn't have: the chapter goes to AniList alone
+async function saveOnAniListOnly(entry, ch, s) {
+  if (await isRemovedEntry('manga', `al${entry.id}`)) {
+    return { success: true, alreadySynced: true, removed: true, message: `${entry.title} was removed from your list this session, so it isn't synced.` };
+  }
+  const saved = await aniListClient.mirror('manga', `al${entry.id}`, {
+    type: 'progress', n: ch, total: entry.chapters, status: null, autoStatus: s.autoUpdateStatus !== false,
+    ...(s.fillDates !== false && ch === 1 && { startedOn: todayDate() }),
+    ...(s.fillDates !== false && entry.chapters > 0 && ch >= entry.chapters && { finishedOn: todayDate() })
+  });
+  if (!saved) return { success: false, error: 'AniList is not connected' };
+  if (!saved.ok && !saved.waiting) return { success: false, error: saved.error };
+  if (saved.already) return { success: true, alreadySynced: true, message: `AniList is already at chapter ${ch} or later.` };
+  if (saved.waiting) return { success: true, waiting: true, message: "AniList didn't get it yet, so AniSync will try again." };
+
+  const recent_syncs = await getRecentSyncs();
+  await setRecentSyncs([
+    { kind: 'manga', aniListId: entry.id, title: entry.title, chapter: ch, totalChapters: entry.chapters, imageUrl: entry.image, syncedAt: Date.now() },
+    ...recent_syncs.filter(r => !(r.aniListId === entry.id && r.chapter === ch))
+  ]);
+  await flashBadge(`C${ch}`);
+  await showNotification('AniSync: Progress Synced!', `Updated ${entry.title} to Chapter ${ch} on AniList.`);
+  return { success: true, message: `${entry.title} (AniList)` };
 }
 
 // ---------- Rewatching / rereading (Settings → Track Rewatches) ----------
@@ -1323,7 +1639,7 @@ async function handleRepeat(kind, entry, n, total, listStatus) {
     await recordRepeat(kind, entry, n, total);
     await flashBadge(`${f.badge}${n}`);
     await showNotification(`AniSync: ${Verb}`, `Started ${f.verb} ${entry.title} on MyAnimeList (${f.unit} ${n}).`);
-    return { success: true, repeat: 'started', message: `Started ${f.verb} ${entry.title}.` };
+    return { success: true, repeat: 'started', message: `Started ${f.verb} ${entry.title}.`, aniList: { id: entry.id, n, total, phase: 'started' } };
   }
 
   if (!isFinal) {
@@ -1333,7 +1649,7 @@ async function handleRepeat(kind, entry, n, total, listStatus) {
     await chrome.storage.local.set({ [key]: { progress: n, at: Date.now() } });
     await recordRepeat(kind, entry, n, total);
     await flashBadge(`${f.badge}${n}`);
-    return { success: true, repeat: 'progress', message: `${Verb} ${entry.title}: ${f.unit} ${n}.` };
+    return { success: true, repeat: 'progress', message: `${Verb} ${entry.title}: ${f.unit} ${n}.`, aniList: { id: entry.id, n, total, phase: 'progress' } };
   }
 
   // Final episode / chapter while rewatching: count it. The current counter comes from
@@ -1350,7 +1666,7 @@ async function handleRepeat(kind, entry, n, total, listStatus) {
   const countText = times != null ? ` (${times + 1} time${times + 1 === 1 ? '' : 's'} now)` : '';
   await showNotification(`AniSync: Finished ${f.verb}`, `Finished ${f.verb} ${entry.title}${countText}.`);
   if (times == null) console.warn(`[AniSync] MAL didn't return ${f.times}; turned ${f.flag} off without changing the count`);
-  return { success: true, repeat: 'finished', timesAfter: times != null ? times + 1 : null, message: `Finished ${f.verb} ${entry.title}${countText}.` };
+  return { success: true, repeat: 'finished', timesAfter: times != null ? times + 1 : null, message: `Finished ${f.verb} ${entry.title}${countText}.`, aniList: { id: entry.id, n, total, phase: 'finished' } };
 }
 
 async function recordRepeat(kind, entry, n, total) {

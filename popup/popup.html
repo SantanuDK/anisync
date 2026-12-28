@@ -19,10 +19,11 @@
           <span class="dot"></span>
           <span id="status-text">Disconnected</span>
         </div>
-        <button id="btn-mylist" class="btn-icon btn-gear hidden" type="button" title="My List" aria-label="My List">
-          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+        <button id="btn-mylist" class="btn-mylist hidden" type="button" title="Open your anime and manga list">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
             <path fill="currentColor" d="M3 5.5A1.5 1.5 0 1 1 6 5.5 1.5 1.5 0 0 1 3 5.5zM8 4.5h13v2H8zM3 12a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0zm5-1h13v2H8zm-5 7.5a1.5 1.5 0 1 1 3 0 1.5 1.5 0 0 1-3 0zM8 17.5h13v2H8z"/>
           </svg>
+          <span>My List</span>
         </button>
         <button id="btn-settings" class="btn-icon btn-gear" type="button" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24" width="17" height="17" aria-hidden="true">
@@ -40,7 +41,6 @@
 
     <!-- Current Site -->
     <section id="site-section" class="section main-only hidden">
-      <div class="section-title">THIS SITE</div>
       <div class="card site-card">
         <div class="site-row">
           <div class="site-info">
@@ -53,9 +53,78 @@
       </div>
     </section>
 
+    <!-- Accounts: MyAnimeList (the main list) and AniList (a second list that gets the same changes) -->
+    <div id="accounts" class="accounts main-only hidden">
+      <div id="mal-card" class="user-card mal-card hidden">
+        <div class="avatar-wrap">
+          <img id="user-avatar" class="user-avatar" src="" alt="Avatar">
+          <span class="brand-badge" aria-hidden="true">MAL</span>
+        </div>
+        <div class="user-info">
+          <div id="user-name" class="user-name">Loading...</div>
+          <div class="user-status-text"><span>Connected<span class="long"> to MyAnimeList</span></span></div>
+        </div>
+        <button id="btn-logout" class="btn-icon" type="button" title="Log Out" aria-label="Log out of MyAnimeList">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path fill="currentColor" d="M16 17v-3H9v-4h7V7l5 5-5 5M14 2a2 2 0 0 1 2 2v2h-2V4H4v16h10v-2h2v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10Z"/>
+          </svg>
+        </button>
+      </div>
+
+      <!-- MyAnimeList login box closed while AniList is connected -->
+      <div id="mal-closed" class="account-note warn hidden">
+        <span>Nothing syncs without MyAnimeList.</span>
+        <button id="btn-mal-reopen" class="link-btn" type="button">Log in</button>
+      </div>
+
+      <!-- Hidden without an AniList Client ID, or when the user closed it (Settings brings it back) -->
+      <div id="anilist-card" class="user-card anilist-card hidden">
+        <div id="anilist-logo" class="user-avatar anilist-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M24 17.53v2.421c0 .71-.391 1.101-1.1 1.101h-5l-.057-.165L11.84 3.736c.106-.502.46-.788 1.053-.788h2.422c.71 0 1.1.391 1.1 1.1v12.38H22.9c.71 0 1.1.392 1.1 1.101zM11.034 2.947l6.337 18.104h-4.918l-1.052-3.131H6.019l-1.077 3.131H0L6.361 2.948h4.673zm-.66 10.96-1.69-5.014-1.541 5.015h3.23z"/></svg>
+        </div>
+        <div id="anilist-avatar-wrap" class="avatar-wrap hidden">
+          <img id="anilist-avatar" class="user-avatar" src="" alt="">
+          <span class="brand-badge" aria-hidden="true"><svg viewBox="0 0 24 24" width="9" height="9"><path fill="currentColor" d="M24 17.53v2.421c0 .71-.391 1.101-1.1 1.101h-5l-.057-.165L11.84 3.736c.106-.502.46-.788 1.053-.788h2.422c.71 0 1.1.391 1.1 1.1v12.38H22.9c.71 0 1.1.392 1.1 1.101zM11.034 2.947l6.337 18.104h-4.918l-1.052-3.131H6.019l-1.077 3.131H0L6.361 2.948h4.673zm-.66 10.96-1.69-5.014-1.541 5.015h3.23z"/></svg></span>
+        </div>
+        <div class="user-info">
+          <div id="anilist-name" class="user-name">AniList</div>
+          <div id="anilist-state" class="user-status-text">--</div>
+        </div>
+        <button id="btn-anilist-connect" class="btn btn-anilist btn-sm" type="button">Connect</button>
+        <button id="btn-anilist-close" class="btn-icon btn-close hidden" type="button" title="Hide AniList" aria-label="Hide AniList">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
+        <button id="btn-anilist-logout" class="btn-icon hidden" type="button" title="Disconnect AniList" aria-label="Disconnect AniList">
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+            <path fill="currentColor" d="M16 17v-3H9v-4h7V7l5 5-5 5M14 2a2 2 0 0 1 2 2v2h-2V4H4v16h10v-2h2v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10Z"/>
+          </svg>
+        </button>
+        <!-- Only while a login is open: AniList's page shows a code if AniSync couldn't read it -->
+        <form id="anilist-code-form" class="match-form anilist-code-form hidden">
+          <input id="anilist-code" type="password" placeholder="Page shows a code? Paste it here" autocomplete="off" spellcheck="false" aria-label="Code from the AniList page">
+          <button class="btn btn-secondary btn-sm" type="submit">Save</button>
+        </form>
+        <div id="anilist-error" class="error-msg anilist-error hidden"></div>
+      </div>
+
+      <!-- Shown once, right after closing the AniList card -->
+      <div id="anilist-closed" class="account-note hidden" role="status">
+        <span>AniList hidden. It's in Settings if you want it.</span>
+        <button id="btn-anilist-undo" class="link-btn" type="button">Undo</button>
+      </div>
+    </div>
+
     <!-- Logged Out View -->
     <div id="view-logged-out" class="view main-only hidden">
       <div class="hero-card">
+        <!-- Only while AniList is connected -->
+        <button id="btn-mal-close" class="btn-icon btn-close hero-close hidden" type="button" title="Close" aria-label="Close the MyAnimeList login">
+          <svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true">
+            <path fill="currentColor" d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
+          </svg>
+        </button>
         <div class="hero-icon">📺</div>
         <h2>Auto-Sync Your Anime &amp; Manga</h2>
         <p>Log in with your MyAnimeList account once. AniSync automatically tracks the episodes you watch and the chapters you read.</p>
@@ -71,20 +140,6 @@
 
     <!-- Logged In View -->
     <div id="view-logged-in" class="view main-only hidden">
-      <!-- User Profile Card -->
-      <div class="user-card">
-        <img id="user-avatar" class="user-avatar" src="" alt="Avatar">
-        <div class="user-info">
-          <div id="user-name" class="user-name">Loading...</div>
-          <div class="user-status-text">Connected to MyAnimeList</div>
-        </div>
-        <button id="btn-logout" class="btn-icon" title="Log Out">
-          <svg viewBox="0 0 24 24" width="16" height="16">
-            <path fill="currentColor" d="M16 17v-3H9v-4h7V7l5 5-5 5M14 2a2 2 0 0 1 2 2v2h-2V4H4v16h10v-2h2v2a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h10Z"/>
-          </svg>
-        </button>
-      </div>
-
       <!-- Live Playback Status Card -->
       <section class="section">
         <div class="section-title">CURRENT SESSION</div>
@@ -140,7 +195,7 @@
       </section>
 
       <!-- Recent Syncs -->
-      <section class="section">
+      <section id="recent-section" class="section">
         <div class="section-title">RECENTLY SYNCED</div>
         <div id="recent-list" class="recent-list">
           <div class="empty-state-sm">Nothing synced yet.</div>
@@ -148,7 +203,7 @@
       </section>
     </div>
 
-    <!-- My List (list icon in the header): your MyAnimeList list, by status -->
+    <!-- My List (button in the header): your MyAnimeList list, by status -->
     <div id="view-mylist" class="view mylist-view">
       <div class="settings-header">
         <button id="btn-mylist-back" class="btn-icon btn-back" type="button" title="Back" aria-label="Back">
@@ -256,6 +311,16 @@
         </div>
         <div class="setting-row">
           <div>
+            <div class="setting-name">Fill In Start &amp; Finish Dates</div>
+            <div class="setting-desc">Add today's date when you watch episode 1 or finish the last one (manga: chapters). Dates you already have are never changed</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-dates" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <div class="setting-row">
+          <div>
             <div class="setting-name">Sync Shortened Episodes</div>
             <div class="setting-desc">Count episodes even when the site's version is much shorter than MyAnimeList's (e.g. scenes cut). Turn off to only sync full-length episodes</div>
           </div>
@@ -271,6 +336,17 @@
           </div>
           <label class="toggle-switch">
             <input type="checkbox" id="toggle-aniskip" checked>
+            <span class="toggle-slider"></span>
+          </label>
+        </div>
+        <!-- Only while AniList isn't connected -->
+        <div id="anilist-setting" class="setting-row hidden">
+          <div>
+            <div class="setting-name">Offer AniList</div>
+            <div class="setting-desc">Show the AniList card on the main page, so you can connect it</div>
+          </div>
+          <label class="toggle-switch">
+            <input type="checkbox" id="toggle-anilist-card" checked>
             <span class="toggle-slider"></span>
           </label>
         </div>

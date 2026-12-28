@@ -687,15 +687,24 @@
   //
   // On manga / manhwa readers there is no video. The chapter number comes from the URL
   // or the page title, the title from the page title / heading / URL slug. A chapter
-  // counts as read when you scroll to the end of its pages after reading for a while;
+  // counts as read when you scroll to the end of its pages after reading for a while (fast
+  // readers: after most of its pages really passed the screen);
   // moving on to the next chapter is handled by the background ("next chapter" rule),
   // which also covers page-by-page readers that have no scrollable end.
 
-  // At least this much active reading before a chapter can count
+  // At least this much active reading before a chapter can count...
   const MIN_READ_SECONDS = 20;
+  // ...or this much for fast readers, when most of the chapter really passed the screen
+  // (scrolled through, not jumped over) or, page by page, this many pages were turned
+  const FAST_READ_SECONDS = 3;
+  const FAST_READ_SHARE = 0.5;
+  const FAST_READ_PAGES = 8; // (the background has the same number: page loads add up there)
+  // What passed the screen is remembered in steps of this many pixels
+  const SEEN_STEP_PX = 250;
   // No scroll / key / touch for this long = not reading (tab left open)
   const IDLE_AFTER_MS = 60 * 1000;
   const READING_STATUS_MS = 5000;
+  const PLAN_RETRY_MS = 30 * 1000;
 
   // "/chapter-12", "/chapter/12", "/ch-12.5", "/chap_3", "?chapter=12"
   const CH_URL_RE = /(?:^|[\/\-_.?&=])(?:chapter|chap|ch)[-_\/=.]?(\d{1,4})(?:[.](\d{1,2})|-(\d{1,2})(?=$|[\/?#]))?(?=$|[\/\-_.?&#])/i;
@@ -715,6 +724,8 @@
   // Words around titles that are about the site, not the manga
   const MANGA_NOISE_RE = /\b(?:read(?:ing)?|online|free|english|eng|raw|scans?|manga|manhwa|manhua|webtoon|comics?)\b/gi;
   const SLUG_STOP_WORDS = new Set(['read', 'manga', 'manhwa', 'manhua', 'comic', 'comics', 'series', 'title', 'webtoon', 'chapter', 'chapters', 'reader', 'viewer', 'en', 'v', 'g', 'r']);
+
+  const PART_LABEL_RE = /^(?:season|part|arc|volume|vol|s|v)\.?\s*\d+\b/i;
 
   function toChapter(intPart, fracPart) {
     const n = parseInt(intPart, 10);
@@ -769,7 +780,9 @@
       .map(x => x.trim())
       .filter(x => x && !looksLikeSiteName(x))
       .map(cleanMangaTitle)
-      .filter(x => x.length > 1 && !/^\d+$/.test(x));
+      .filter(x => x.length > 1 && !/^\d+$/.test(x))
+      // "Title - Season 4 Start - Chapter 170": a season / part label isn't the title
+      .filter((x, _, all) => !PART_LABEL_RE.test(x) || all.every(y => PART_LABEL_RE.test(y)));
     // Text before "Chapter N": the title is its last real segment
     const before = segments(text.slice(0, m.index));
     let title = before.length ? before[before.length - 1] : '';
@@ -787,6 +800,7 @@
     const chIdx = parts.findIndex(p => CH_URL_RE.test('/' + p) || CH_SHORT_URL_RE.test('/' + p));
     const candidates = (chIdx > 0 ? parts.slice(0, chIdx) : parts).reverse();
     for (const raw of candidates) {
+      if (/^v(?:ol(?:ume)?)?[-_.]?(?:\d+(?:\.\d+)?|tbd|na)$/i.test(raw)) continue; // "/title/v05/c021/"
       const slug = raw
         .replace(/\.html?$/i, '')
         .replace(/(?:[-_.](?:chapter|chap|ch)[-_.]?\d.*)$/i, '')
@@ -802,6 +816,7 @@
 
   // Comic pages on screen and no video player: "Episode N" then means a chapter
   function looksLikeComicPage() {
+    if (document.readyState === 'loading') return false; // a player may still come
     if (document.querySelector('video')) return false;
     const player = [...document.querySelectorAll('iframe')].some(f => {
       const r = f.getBoundingClientRect();
@@ -854,9 +869,14 @@
   // The chapter's pages: big images / canvases in the reader (elements, in page order)
   function readerPageElements() {
     const minWidth = Math.min(300, window.innerWidth * 0.4);
-    return [...document.querySelectorAll('img, canvas')].filter(el => {
+    const els = [...document.querySelectorAll('img, canvas')].filter(el => {
       const r = el.getBoundingClientRect();
       return r.width >= minWidth && r.height >= 150;
+    });
+    // A big picture in the comments isn't a page
+    return els.filter(el => {
+      const comments = el.closest('[class*="comment" i], [id*="comment" i], #disqus_thread');
+      return !comments || comments.contains(els[0]);
     });
   }
 
@@ -871,6 +891,25 @@
     return null;
   }
 
+  // Where the pages end inside the element holding them. Some readers put the
+  // comments in there too: the last page was then only "92%". What comes after the pages is
+  // left out if it is small or clearly something else (text, links, a form); empty room stays,
+  // because it can be for pages that haven't loaded yet
+  function pagesBottom(container, lastPage) {
+    let last = lastPage;
+    while (last.parentElement !== container) last = last.parentElement;
+    const classes = (el) => (el.getAttribute('class') || '').split(/\s+/).filter(Boolean);
+    const lastClasses = classes(last);
+    const likePage = (el) => el.tagName === last.tagName &&
+      (lastClasses.length ? classes(el).some(c => lastClasses.includes(c)) : !classes(el).length);
+    const otherContent = (el) => !!el.querySelector('a[href], textarea, form, iframe') || el.textContent.trim().length >= 40;
+    let end = container.lastElementChild;
+    while (end && end !== last && !likePage(end) && (end.getBoundingClientRect().height < 150 || otherContent(end))) {
+      end = end.previousElementSibling;
+    }
+    return (end || last).getBoundingClientRect().bottom;
+  }
+
   // How far through the chapter the bottom of the screen is (0-100). Measured against
   // the element holding all the pages: readers that load pages while you scroll keep
   // room for the pages that haven't loaded yet, so this stays accurate (measuring only
@@ -880,22 +919,43 @@
     const viewBottom = window.innerHeight;
     if (els.length >= 2) {
       const container = commonAncestor(els[0], els[els.length - 1]);
-      let top, bottom;
+      let top, bottom, full; // full: with everything else in the pages' element
       if (container && container !== document.body && container !== document.documentElement) {
         const r = container.getBoundingClientRect();
         top = r.top;
-        bottom = r.bottom;
+        bottom = Math.min(r.bottom, pagesBottom(container, els[els.length - 1]));
+        full = r.height;
       } else {
         const rects = els.map(el => el.getBoundingClientRect());
         top = Math.min(...rects.map(r => r.top));
         bottom = Math.max(...rects.map(r => r.bottom));
+        full = bottom - top;
       }
       const span = bottom - top;
-      if (span > 0) return { pages: els.length, pct: Math.max(0, Math.min(100, ((viewBottom - top) / span) * 100)) };
+      if (span > 0) {
+        // area: what top / span were measured on (another area = start measuring again)
+        const wrapped = container && container !== document.body && container !== document.documentElement;
+        return { pages: els.length, pct: Math.max(0, Math.min(100, ((viewBottom - top) / span) * 100)), top, span, full, els, area: wrapped ? container : els[0] };
+      }
     }
     const doc = document.documentElement;
     const max = Math.max(1, doc.scrollHeight - window.innerHeight);
-    return { pages: els.length, pct: Math.max(0, Math.min(100, (window.scrollY / max) * 100)) };
+    return { pages: els.length, pct: Math.max(0, Math.min(100, (window.scrollY / max) * 100)), els };
+  }
+
+  // Pages of this chapter that are still loading: the end on screen isn't the real end yet
+  function pagesStillLoading({ els, area }) {
+    const last = els[els.length - 1];
+    const wrapped = area && area !== els[0];
+    return [...(wrapped ? area : document).querySelectorAll('img')].some(img => {
+      // A page that already has its full size on screen can't push the end down any more
+      if (els.includes(img)) return false;
+      // Not loaded, or waiting for a lazy loader (tracking pixels and broken images aren't)
+      const waiting = !img.complete ||
+        (img.naturalWidth <= 1 && ['data-src', 'data-lazy-src', 'data-original', 'data-url'].some(a => img.getAttribute(a)));
+      return waiting &&
+        (wrapped || img.parentElement === last.parentElement || (!!img.className && img.className === last.className));
+    });
   }
 
   function startMangaReader() {
@@ -912,6 +972,118 @@
     let scrollPositions = new WeakMap();
     let lastActivity = Date.now();
     let lastStatusSent = 0;
+    let planAskedAt = 0;
+    let lastTick = Date.now();
+    let lastSample = 0;
+    let lastScroll = 0;
+    let lastPress = 0;
+    let lastWheel = 0;
+    let passedBefore = false; // most of this chapter passed the screen before the page was rebuilt
+    // The parts of the chapter that were on screen (pixels from the top of the pages)
+    let seen = newSeen();
+    // Page-by-page readers: the pages shown so far
+    let shownPages = new Set();
+    // One visit to one chapter. Readers that load a new web page for every comic page make
+    // many visits to the same chapter; the background adds them up
+    let visit = newVisit();
+    let metaPage = '';
+
+    function newVisit() {
+      return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+
+    function newSeen(area = null) {
+      return { area, steps: new Set(), start: 0, from: null, bottom: 0, endAt: 0, span: 0, full: 0, spanAt: 0, page: null, pageSrc: '' };
+    }
+
+    // Looks at what is on screen now. Called while scrolling too, so nothing a fast
+    // reader passes between two seconds is missed.
+    function sample() {
+      const now = Date.now();
+      lastSample = now;
+      const p = readingProgress();
+      maxProgress = Math.max(maxProgress, Math.round(p.pct));
+      if (p.els.length > 0 && p.els.length <= 2) {
+        for (const el of p.els) if (el.currentSrc || el.src) shownPages.add(el.currentSrc || el.src);
+      }
+      if (!(p.span > 0)) return p;
+
+      if (seen.area !== p.area || p.full < seen.full * 0.9) remeasure(p);
+      seen.full = p.full;
+      if (p.span !== seen.span) seen.spanAt = now;
+      seen.span = p.span;
+      const height = window.innerHeight;
+      const from = -p.top;
+      // Between two looks the reader passed everything in between, unless it was a jump (End
+      // key, a link). Scrolling by wheel or finger never jumps: a heavy page freezes for a
+      // moment and then moves many screens at once
+      const byHand = now - lastWheel < 2000;
+      const jumped = seen.from == null || (!byHand && Math.abs(from - seen.from) > height * 6);
+      const top = Math.max(0, jumped ? from : Math.min(from, seen.from));
+      const bottom = Math.min(p.span, (jumped ? from : Math.max(from, seen.from)) + height);
+      for (let step = Math.floor(top / SEEN_STEP_PX); step * SEEN_STEP_PX < bottom; step++) seen.steps.add(step);
+      seen.from = from;
+      seen.bottom = Math.max(seen.bottom, from + height);
+      // When the end came on screen (again: the chapter may have grown since)
+      if (seen.bottom < seen.span * 0.95) seen.endAt = 0;
+      else if (!seen.endAt) seen.endAt = now;
+      seen.page = p.els.find(el => el.getBoundingClientRect().bottom > 0) || null;
+      seen.pageSrc = seen.page?.src || '';
+      return p;
+    }
+
+    // The pages now sit in another element, or some were taken away (readers rebuild the page
+    // near the end of a chapter): keep what was seen
+    function remeasure(p) {
+      const old = seen;
+      if (old.endAt && passedMost()) passedBefore = true;
+      seen = newSeen(p.area);
+      if (!old.area?.isConnected || old.area === p.area) return;
+      const shared = commonAncestor(old.area, p.area);
+      if (shared !== old.area && shared !== p.area) return;
+      const shift = old.area.getBoundingClientRect().top - p.top;
+      for (const step of old.steps) seen.steps.add(Math.round(step + shift / SEEN_STEP_PX));
+      seen.start = Math.max(0, old.start + shift);
+      seen.from = old.from + shift;
+      seen.bottom = old.bottom + shift;
+    }
+
+    // Did most of the chapter (up to `end`) really pass the screen?
+    function passedMost(end = seen.span) {
+      const first = Math.floor(seen.start / SEEN_STEP_PX);
+      const count = Math.ceil(end / SEEN_STEP_PX) - first;
+      if (count <= 0 || end - seen.start < window.innerHeight) return false;
+      let passed = 0;
+      for (const step of seen.steps) if (step >= first && step < first + count) passed++;
+      return passed / count >= FAST_READ_SHARE;
+    }
+
+    function readFast() {
+      return activeSeconds >= FAST_READ_SECONDS && (passedMost() || passedBefore || shownPages.size >= FAST_READ_PAGES);
+    }
+
+    // Endless readers put the next chapter under this one: the chapter number then changes
+    // by scrolling (no click or key), with the same page still on screen
+    function scrolledIntoNext() {
+      const now = Date.now();
+      return now - lastScroll < 1500 && now - lastPress > 5000 &&
+        !!seen.page?.isConnected && (seen.page.src || '') === seen.pageSrc;
+    }
+
+    // Real time since the last look: a busy page can hold the timer up
+    function countTime() {
+      const now = Date.now();
+      const visible = document.visibilityState === 'visible';
+      if (visible && now - lastActivity < IDLE_AFTER_MS) activeSeconds += Math.min(3, (now - lastTick) / 1000);
+      lastTick = now;
+    }
+
+    for (const ev of ['click', 'keydown']) {
+      window.addEventListener(ev, () => { lastPress = Date.now(); lastWheel = 0; }, { passive: true, capture: true });
+    }
+    for (const ev of ['wheel', 'touchmove']) {
+      window.addEventListener(ev, () => { lastWheel = Date.now(); }, { passive: true, capture: true });
+    }
 
     const markActive = () => { lastActivity = Date.now(); };
     for (const ev of ['keydown', 'pointerdown', 'wheel', 'touchmove', 'mousemove']) {
@@ -925,11 +1097,26 @@
       const prev = scrollPositions.has(el) ? scrollPositions.get(el) : y;
       scrolled += Math.abs(y - prev);
       scrollPositions.set(el, y);
+      lastScroll = Date.now();
+      if (meta && lastScroll - lastSample >= 100) sample();
     }, { passive: true, capture: true });
+
+    // Leaving the page (usually for the next chapter): hand over the last seconds, or the
+    // background would judge this chapter by a report that is up to 5 s old
+    const leave = () => {
+      if (!meta) return;
+      if (Date.now() - lastTick < 5000 && Date.now() - lastActivity < IDLE_AFTER_MS) {
+        activeSeconds += (Date.now() - lastTick) / 1000;
+        lastTick = Date.now();
+      }
+      sendStatus(true);
+    };
+    window.addEventListener('pagehide', leave);
 
     function requestPlan() {
       const forMeta = meta;
       planState = 'pending';
+      planAskedAt = Date.now();
       plan = null;
       send({
         type: 'GET_MANGA_PLAN',
@@ -942,6 +1129,7 @@
           if (!plan.eligible) console.log(`[AniSync] Not syncing "${forMeta.title}" chapter ${forMeta.chapter}: ${plan.reason}`);
         } else {
           planState = 'unavailable';
+          console.log(`[AniSync] Could not look up "${forMeta.title}" yet, trying again soon: ${res?.plan?.reason || res?.error || 'no answer'}`);
         }
         sendStatus(true);
       }).catch(() => {
@@ -952,10 +1140,28 @@
     function refresh() {
       const next = extractMangaMetadata();
       if (!next) {
+        if (meta) sendStatus(true);
         meta = null;
         return;
       }
+      const page = window.location.pathname + window.location.search;
+      if (meta && meta.chapter === next.chapter && meta.title !== next.title && page === metaPage) {
+        // Same chapter, better title (the heading loaded later): what was read still counts
+        meta = next;
+        syncState = 'idle';
+        requestPlan();
+        return;
+      }
       if (!meta || meta.title !== next.title || meta.chapter !== next.chapter) {
+        // The chapter being left gets a last report, before the new one's first
+        const endless = !!meta && meta.title === next.title && scrolledIntoNext();
+        if (meta) sendStatus(true, endless && activeSeconds >= FAST_READ_SECONDS && passedMost(seen.from));
+        if (endless) seen.start = Math.max(0, seen.from);
+        else seen = newSeen();
+        passedBefore = false;
+        shownPages = new Set();
+        metaPage = page;
+        visit = newVisit();
         meta = next;
         syncState = 'idle';
         retryAt = 0;
@@ -965,10 +1171,11 @@
         scrollPositions = new WeakMap();
         console.info(`[AniSync] Reading "${meta.title}" chapter ${meta.chapter}`);
         requestPlan();
+        sendStatus(true);
       }
     }
 
-    function sendStatus(force = false) {
+    function sendStatus(force = false, readThrough = readFast()) {
       if (!meta) return;
       const now = Date.now();
       if (!force && now - lastStatusSent < READING_STATUS_MS) return;
@@ -978,11 +1185,18 @@
         data: {
           mangaTitle: meta.title,
           chapterNumber: meta.chapter,
-          malId: plan?.malId || meta.malId,
+          // Once looked up, only the found entry counts (the page's own link can be wrong)
+          malId: planState === 'ready' ? plan.malId || null : meta.malId,
           malTitle: plan?.malTitle || null,
+          aniList: plan?.aniList || null,
+          reason: planState === 'ready' && !plan.eligible ? plan.reason || null : null,
           progress: maxProgress,
           activeSeconds,
-          eligible: planState === 'ready' && !!plan.eligible,
+          readThrough,
+          visit,
+          pagesShown: shownPages.size,
+          // null = not known (yet): the background checks it itself when it matters
+          eligible: planState === 'ready' ? !!plan.eligible : null,
           site: window.location.hostname
         }
       }).catch(() => {});
@@ -992,8 +1206,18 @@
       if (syncState !== 'idle' || Date.now() < retryAt) return;
       if (planState !== 'ready' || !plan.eligible) return;
       // Reached the end of a scrolling chapter after actually reading it
-      const reachedEnd = progress.pages >= 3 && progress.pct >= 95;
-      if (!reachedEnd || activeSeconds < MIN_READ_SECONDS || scrolled < window.innerHeight) return;
+      // (a few very long images are a chapter too)
+      if ((progress.pages < 3 && !(progress.pages > 0 && progress.span >= window.innerHeight * 3))) return;
+      // (a page that froze reports one big scroll at most, so what was seen counts too)
+      if (scrolled < window.innerHeight && seen.steps.size * SEEN_STEP_PX < window.innerHeight * 2) return;
+      const slowRead = progress.pct >= 95 && activeSeconds >= MIN_READ_SECONDS;
+      // A fast reader may be back at the top already. The end must be the real one: pages
+      // that load while scrolling can leave a short chapter on screen for a moment
+      const atEndFor = seen.endAt ? Date.now() - Math.max(seen.endAt, seen.spanAt) : 0;
+      const fastRead = () => seen.endAt > 0 && readFast() && Date.now() - seen.spanAt >= 1500 &&
+        // Images that never load must not hold it up: 5 s at the end and nothing grew = this is it
+        (atEndFor >= 5000 || !pagesStillLoading(progress));
+      if (!slowRead && !fastRead()) return;
 
       syncState = 'pending';
       const syncedMeta = meta;
@@ -1021,20 +1245,20 @@
 
     // Once a second: count active reading time, track progress, maybe sync
     every(1000, () => {
+      countTime();
       refresh();
       if (!meta) return;
-      const visible = document.visibilityState === 'visible';
-      if (visible && Date.now() - lastActivity < IDLE_AFTER_MS) activeSeconds++;
-      const progress = readingProgress();
-      maxProgress = Math.max(maxProgress, Math.round(progress.pct));
+      // The lookup failed (MyAnimeList or the background didn't answer): ask again
+      if (planState === 'unavailable' && Date.now() - planAskedAt > PLAN_RETRY_MS) requestPlan();
+      const progress = sample();
       sendStatus();
       maybeSync(progress);
     }, 1000);
 
-    // A hand-made match or the manga setting changed: ask for a new plan
+    // A hand-made match or the manga setting changed, or AniList was (dis)connected: ask again
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local' || !meta) return;
-      if (changes.match_overrides || changes.settings) requestPlan();
+      if (changes.match_overrides || changes.settings || changes.anilist_auth) requestPlan();
     });
 
     refresh();
@@ -1042,6 +1266,21 @@
   }
 
   // ---------- Boot ----------
+
+  // This script starts with the page (document_start), because ads can keep a page "loading"
+  // for longer than a fast reader stays. Videos still wait for the finished page.
+  function whenLoaded(fn) {
+    if (document.readyState !== 'loading') fn();
+    else document.addEventListener('DOMContentLoaded', () => { if (!orphaned) fn(); }, { once: true });
+  }
+  function whenBody(fn) {
+    if (document.body || document.readyState !== 'loading') { fn(); return; }
+    const id = every(200, () => {
+      if (!document.body) return;
+      clearInterval(id);
+      fn();
+    });
+  }
 
   if (isTopFrame) {
     // Sites the user enabled themselves live in sync storage (follows their browser account)
@@ -1061,12 +1300,12 @@
       const animeDomains = [...(Array.isArray(supported_domains) ? supported_domains : []), ...userDomains];
       const mangaDomains = [...(Array.isArray(supported_manga_domains) ? supported_manga_domains : []), ...userDomains];
 
-      if (isSupportedHost(host, animeDomains)) startTopFrame();
-      if (settings?.trackManga !== false && isSupportedHost(host, mangaDomains)) startMangaReader();
+      if (isSupportedHost(host, animeDomains)) whenLoaded(startTopFrame);
+      if (settings?.trackManga !== false && isSupportedHost(host, mangaDomains)) whenBody(startMangaReader);
     }).catch(() => {});
   } else {
     send({ type: 'FRAME_HELLO' }).then((res) => {
-      if (res?.active) startIframe();
+      if (res?.active) whenLoaded(startIframe);
     }).catch(() => {});
   }
 })();
