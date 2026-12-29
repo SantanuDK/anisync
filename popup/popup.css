@@ -1571,6 +1571,33 @@ body:not(.mylist-open) #view-mylist {
   position: relative;
 }
 
+/* AniList's button under MyAnimeList's on the log-in page */
+.hero-anilist {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+}
+
+.hero-card .hero-note {
+  font-size: 11px;
+}
+
+/* The site's sign, as wide on both buttons, so that their texts line up */
+.btn-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.18);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.3px;
+}
+
 .hero-close {
   position: absolute;
   top: 0;

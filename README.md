@@ -26,7 +26,7 @@
   - **Notifications name the sites** a change was saved on ("… on MyAnimeList and AniList"), and say so when AniList gets it later or needs a new login.
 - **📖 Manga Too**: chapters are tracked on manga readers you enable.
 - **📅 Start and finish dates**: watching episode 1 (or reading chapter 1) fills in today as the start date, and finishing the last one fills in the finish date, on MyAnimeList and AniList. Start in the middle and the start date stays empty, because the real day isn't known. Dates you already have are never changed, and changes made by hand in the popup or rewatches don't get any. Turn it off in **Settings (⚙) → Fill In Start & Finish Dates**.
-- **🔁 AniList too (optional)**: connect AniList in the popup and every change AniSync makes on MyAnimeList is repeated there: episodes, chapters, status, − / +, rewatches, remove and undo. MyAnimeList stays the main list (you need it logged in). Auto-sync never moves AniList backwards, and if AniList can't be reached the change waits and is sent later; MyAnimeList syncing is never held up by it. Anime and manga that MyAnimeList doesn't have (common for Chinese and Korean ones, and their later seasons) are found by title and saved on AniList alone. The other way round, AniList helps when MyAnimeList's search doesn't know the name a site uses: the title is then saved on both. Not using AniList? Close its card with ✕; Settings brings it back.
+- **🔁 AniList too (optional)**: log in to AniList on the first page or later in the popup (either site can come first), and every change AniSync makes on MyAnimeList is repeated there: episodes, chapters, status, − / +, rewatches, remove and undo. MyAnimeList stays the main list (you need it logged in). Auto-sync never moves AniList backwards, and if AniList can't be reached the change waits and is sent later; MyAnimeList syncing is never held up by it. Anime and manga that MyAnimeList doesn't have (common for Chinese and Korean ones, and their later seasons) are found by title and saved on AniList alone. The other way round, AniList helps when MyAnimeList's search doesn't know the name a site uses: the title is then saved on both. Not using AniList? Close its card with ✕; Settings brings it back.
 
 ---
 
@@ -38,7 +38,7 @@ AniSync needs a MyAnimeList API Client ID. **Please register your own**: everyth
 2. Copy `background/private-config.example.js` to `background/private-config.js` and put your Client ID in `malClientId`.
 3. Add `https://<extension-id>.chromiumapp.org/` to the MAL app's **App Redirect URLs** (the popup shows the exact address if MAL refuses the login).
 
-**Optional, for AniList:** go to [anilist.co/settings/developer](https://anilist.co/settings/developer) → **Create New Client**, any name, Redirect URL exactly `https://anilist.co/api/v2/oauth/pin`. Put its ID (a number) in `anilistClientId`; the secret isn't needed. Without it the AniList card stays hidden. AniList logins last one year, then the popup asks to reconnect.
+**Optional, for AniList:** go to [anilist.co/settings/developer](https://anilist.co/settings/developer) → **Create New Client**, any name, Redirect URL exactly `https://anilist.co/api/v2/oauth/pin`. Put its ID (a number) in `anilistClientId`; the secret isn't needed. Without it the popup doesn't offer AniList. AniList logins last one year, then the popup asks to reconnect.
 
 `private-config.js` is git-ignored, so your Client ID never ends up in the repository. Any *built* extension still contains its Client ID (the browser needs it to log in); that's normal for public PKCE clients and gives no access to your MAL account.
 
@@ -49,7 +49,7 @@ AniSync needs a MyAnimeList API Client ID. **Please register your own**: everyth
 1. Open `chrome://extensions/`.
 2. Turn on **Developer mode** (top right).
 3. Click **Load unpacked** and select this folder (the one containing `manifest.json`).
-4. Click the AniSync icon in the toolbar → **Log in with MyAnimeList**, and authorize your account.
+4. Click the AniSync icon in the toolbar → **Log in with MyAnimeList**, and authorize your account. Using AniList too? **Log in with AniList** is on the same page. MyAnimeList is the one AniSync can't do without.
 
 Works in Chrome and other Chromium browsers (Edge, Brave).
 

@@ -1659,7 +1659,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Login handler
   btnLogin.addEventListener('click', async () => {
     btnLogin.disabled = true;
-    btnLogin.textContent = 'Connecting to MAL...';
+    el('btn-login-text').textContent = 'Connecting to MyAnimeList…';
     authError.classList.add('hidden');
 
     try {
@@ -1681,12 +1681,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       authError.classList.remove('hidden');
     } finally {
       btnLogin.disabled = false;
-      btnLogin.innerHTML = `
-        <svg class="mal-icon" viewBox="0 0 24 24" width="18" height="18">
-          <path fill="currentColor" d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-1 15h-2v-6h2v6zm4 0h-2v-6h2v6zm-2-8c-.55 0-1-.45-1-1s.45-1 1-1 1 .45 1 1-.45 1-1 1z"/>
-        </svg>
-        Log in with MyAnimeList
-      `;
+      el('btn-login-text').textContent = 'Log in with MyAnimeList';
     }
   });
 
@@ -1714,7 +1709,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const alKnown = alConnected || !!aniList?.expired;
     const malClosed = malConnected === false && alConnected && !!closedAccounts.mal;
     const alClosed = !alKnown && !!closedAccounts.anilist;
-    const showAniList = !!aniList?.configured && !alClosed && (alKnown || malConnected === true);
+    const showAniList = !!aniList?.configured && !alClosed && (alKnown || malConnected === true || !!aniList.loginPending);
 
     el('mal-card').classList.toggle('hidden', malConnected !== true);
     el('mal-closed').classList.toggle('hidden', !malClosed);
@@ -1724,6 +1719,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!alClosed || !malConnected) el('anilist-closed').classList.add('hidden');
     viewLoggedOut.classList.toggle('hidden', malConnected !== false || malClosed);
     el('btn-mal-close').classList.toggle('hidden', !alConnected);
+    // The log-in page offers both sites, also before the background has answered. MyAnimeList is still
+    // needed when AniList came first: say that it's the next step
+    el('hero-anilist').classList.toggle('hidden', showAniList || alClosed || aniList?.configured === false);
+    el('hero-title').textContent = alConnected ? 'One More Step' : 'Auto-Sync Your Anime & Manga';
+    el('hero-text').textContent = alConnected
+      ? 'AniList is connected. Now log in with MyAnimeList: AniSync saves there first, then on AniList.'
+      : 'Log in once. AniSync then tracks the episodes you watch and the chapters you read.';
     // No empty gap when there is nothing in it
     el('accounts').classList.toggle('hidden', ![...el('accounts').children].some(c => !c.classList.contains('hidden')));
 
@@ -1992,28 +1994,31 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderAniList(res?.anilist);
   }
 
-  function showAniListError(err) {
-    aniListError.textContent = err.message || 'AniList login failed. Please try again.';
-    aniListError.classList.remove('hidden');
+  function showAniListError(err, box = aniListError) {
+    box.textContent = err.message || 'AniList login failed. Please try again.';
+    box.classList.remove('hidden');
   }
 
-  btnAniListConnect.addEventListener('click', async () => {
-    aniListError.classList.add('hidden');
-    btnAniListConnect.disabled = true;
+  // btn: on AniList's card, or on the log-in page. box: where that one shows what went wrong
+  async function connectAniList(btn, box) {
+    box.classList.add('hidden');
+    btn.disabled = true;
     try {
       // First, while the click still counts: Firefox (and updates) can lack this access
       const granted = await chrome.permissions.request({ origins: ANILIST_ORIGINS });
       if (granted === false) throw new Error('AniSync needs access to anilist.co to connect.');
       const res = await chrome.runtime.sendMessage({ type: 'ANILIST_LOGIN', data: await loginFrom() });
       if (!res?.success) throw new Error(res?.error);
-      if (res.close) closeForLogin('AniList', aniListError);
+      if (res.close) closeForLogin('AniList', box);
       else await refreshAniList();
     } catch (err) {
-      showAniListError(err);
+      showAniListError(err, box);
     } finally {
-      btnAniListConnect.disabled = false;
+      btn.disabled = false;
     }
-  });
+  }
+  btnAniListConnect.addEventListener('click', () => connectAniList(btnAniListConnect, aniListError));
+  el('btn-login-anilist').addEventListener('click', () => connectAniList(el('btn-login-anilist'), el('login-anilist-error')));
 
   el('anilist-code-form').addEventListener('submit', async (e) => {
     e.preventDefault();

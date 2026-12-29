@@ -580,7 +580,8 @@ if (aniListClient.configured) {
       if (await onPhone()) await endPhoneLogin('anilist', tabId, { name: user.name });
       else chrome.tabs.remove(tabId).catch(() => {});
       await flashBadge('OK');
-      await showNotification('AniSync', `Connected to AniList as ${user.name}.`);
+      const { mal_tokens } = await chrome.storage.local.get('mal_tokens');
+      await showNotification('AniSync', `Connected to AniList as ${user.name}.${mal_tokens?.access_token ? '' : ' Now open AniSync and log in with MyAnimeList too: nothing is saved without it.'}`);
     }).catch(async (err) => {
       console.error('[AniSync] AniList login failed:', err);
       if (await onPhone()) await endPhoneLogin('anilist', tabId, { error: err.message });

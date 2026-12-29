@@ -27,7 +27,7 @@ Key Features:
 - Works on Official Services: Crunchyroll, YouTube, Netflix, HIDIVE, Bilibili, RetroCrush and Hulu out of the box; other sites only when you enable them.
 
 How to Use:
-1. Click the AniSync icon in your browser toolbar and click "Log in with MyAnimeList".
+1. Click the AniSync icon in your browser toolbar and click "Log in with MyAnimeList" (AniList is optional and has its own button there).
 2. Authorize the extension via the official MyAnimeList prompt.
 3. Open a supported streaming service (or enable AniSync on another site from the popup) and start watching! AniSync takes care of the rest.
 
