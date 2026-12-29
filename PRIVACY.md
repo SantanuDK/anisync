@@ -1,6 +1,6 @@
 # AniSync Privacy Policy
 
-Last updated: 28 December 2026
+Last updated: 29 December 2026
 
 AniSync is a browser extension that keeps your anime and manga lists up to date while you watch and read. The developer runs no server for it and receives none of your data. There are no ads, analytics or trackers.
 
@@ -14,8 +14,8 @@ AniSync is a browser extension that keeps your anime and manga lists up to date 
 
 | Service | What is sent | Why |
 |---|---|---|
-| MyAnimeList | Titles of what you watch, read or search for; your progress, status and start / finish dates; your login token | To find the right title and update your list |
-| AniList (only if you connect it) | The same kind of changes; titles of manga it cannot match by MyAnimeList ID; your login token. Only if you press **Copy list**: every title on your MyAnimeList, with its status, episode / chapter count, score, dates and rewatches | To keep your AniList up to date |
+| MyAnimeList | Titles of what you watch, read or search for; your progress, status and start / finish dates; your login token. Only if you start **AniList to MyAnimeList** in Settings and confirm: the titles on your AniList that MyAnimeList is missing, with their status, episode / chapter count, score, dates and rewatches | To find the right title and update your list |
+| AniList (only if you connect it) | The same kind of changes; names of anime and manga that MyAnimeList has no sure match for, or that cannot be found by MyAnimeList ID; your login token. Only if you press **Copy list**: every title on your MyAnimeList, with its status, episode / chapter count, score, dates and rewatches | To keep your AniList up to date, and to find the right title |
 | AniSkip (can be turned off in Settings) | The anime's MyAnimeList ID, the episode number and the video length; no account information | To find where the ending starts |
 
 Cover and profile pictures are loaded from MyAnimeList's and AniList's servers. As with any website, these services can see your IP address when AniSync contacts them. Their own privacy policies apply to what they receive.
@@ -24,7 +24,7 @@ AniSync does not sell your data or share it with anyone else. It is not used for
 
 ## What is stored, and where
 
-Your login tokens, settings, current session, recent syncs, saved title matches and anything still waiting to go to AniList are kept in your browser on your device. The list of sites you enabled is kept in your browser's sync storage, so your browser may copy it to your other devices through your browser account.
+Your login tokens, settings, current session, recent syncs, saved title matches and anything still waiting to be sent or copied are kept in your browser on your device. The list of sites you enabled is kept in your browser's sync storage, so your browser may copy it to your other devices through your browser account.
 
 ## Your choices
 

@@ -59,7 +59,7 @@ class MalClient {
     const url = new URL(redirectUrl);
     const code = url.searchParams.get('code');
     const error = url.searchParams.get('error');
-    if (error) throw new Error(`MAL Auth Error: ${error}`);
+    if (error) throw new Error(error === 'access_denied' ? 'You didn\'t allow it on MyAnimeList' : `MAL Auth Error: ${error}`);
     if (!code || this._handledCodes.has(code)) return null; // tabs.onUpdated can fire twice
     this._handledCodes.add(code);
 
@@ -512,7 +512,8 @@ class MalClient {
     const keys = Object.keys(all).filter(k =>
       k.startsWith(SEARCH_CACHE_PREFIX) || k.startsWith('last_sync_') ||
       k.startsWith(ANIME_INFO_PREFIX) || k.startsWith(ANISKIP_PREFIX) ||
-      k.startsWith(MANGA_SEARCH_CACHE_PREFIX) || k.startsWith(MANGA_INFO_PREFIX));
+      k.startsWith(MANGA_SEARCH_CACHE_PREFIX) || k.startsWith(MANGA_INFO_PREFIX) ||
+      k.startsWith(ANILIST_SEARCH_PREFIX));
     if (keys.length > 0) await chrome.storage.local.remove(keys);
     return keys.length;
   }
@@ -522,14 +523,14 @@ class MalClient {
   async getAnimeInfo(animeId) {
     const key = `${ANIME_INFO_PREFIX}${animeId}`;
     const cached = (await chrome.storage.local.get(key))[key];
-    if (cached && cached.info?.title && Array.isArray(cached.info.names) && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
-      return cached.info;
+    if (cached && cached.info?.title && Array.isArray(cached.info.names) && cached.info.year !== undefined && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
+      return cached.info; // (year: not in what versions before 1.9.4 remembered)
     }
 
     const token = await this.getValidAccessToken();
     if (!token) throw new Error('Not authenticated');
 
-    const res = await fetch(`${MAL_CONFIG.API_BASE}/anime/${animeId}?fields=num_episodes,media_type,average_episode_duration,main_picture,alternative_titles`, {
+    const res = await fetch(`${MAL_CONFIG.API_BASE}/anime/${animeId}?fields=num_episodes,media_type,average_episode_duration,main_picture,alternative_titles,start_date`, {
       headers: { 'Authorization': `Bearer ${token}` }
     });
     if (!res.ok) throw new Error(`Failed to fetch anime info: ${res.status}`);
@@ -543,7 +544,8 @@ class MalClient {
       mainPicture: data.main_picture || null,
       numEpisodes: data.num_episodes || 0,
       mediaType: data.media_type || 'unknown',
-      avgDuration: data.average_episode_duration || 0
+      avgDuration: data.average_episode_duration || 0,
+      year: parseInt(data.start_date, 10) || null
     };
     await chrome.storage.local.set({ [key]: { info, cachedAt: Date.now() } });
     return info;
@@ -609,13 +611,15 @@ class MalClient {
     return await res.json();
   }
 
-  // Reads something for the popup's lists, and gives up when no answer comes: { res, data }
-  async _read(path, token) {
+  // One request (for the popup's lists, and for copying) that gives up when no answer comes: { res, data }
+  async _read(path, token, { method = 'GET', body } = {}) {
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), MAL_READ_MS);
     try {
       const res = await fetch(MAL_CONFIG.API_BASE + path, {
-        headers: { 'Authorization': `Bearer ${token}` },
+        method,
+        headers: { 'Authorization': `Bearer ${token}`, ...(body && { 'Content-Type': 'application/x-www-form-urlencoded' }) },
+        body,
         signal: abort.signal
       });
       return { res, data: res.ok ? await res.json() : null };

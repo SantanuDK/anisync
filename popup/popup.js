@@ -36,9 +36,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnSettingsBack = document.getElementById('btn-settings-back');
   const btnMyList = document.getElementById('btn-mylist');
   const btnMyListBack = document.getElementById('btn-mylist-back');
-  const mlStatus = document.getElementById('ml-status');
-  const mlStatusText = document.getElementById('ml-status-text');
-  const mlStatusMenu = document.getElementById('ml-status-menu');
+  const mlTabs = document.getElementById('ml-tabs');
   const mlItems = document.getElementById('ml-items');
   const mlMore = document.getElementById('ml-more');
   const myListToastBox = document.getElementById('mylist-toast');
@@ -58,13 +56,6 @@ document.addEventListener('DOMContentLoaded', async () => {
   const btnListUndo = document.getElementById('btn-list-undo');
   const thresholdSlider = document.getElementById('threshold-slider');
   const thresholdVal = document.getElementById('threshold-val');
-  const toggleNotifications = document.getElementById('toggle-notifications');
-  const toggleAutoStatus = document.getElementById('toggle-auto-status');
-  const toggleAniSkip = document.getElementById('toggle-aniskip');
-  const toggleManga = document.getElementById('toggle-manga');
-  const toggleRewatch = document.getElementById('toggle-rewatch');
-  const toggleShortVersions = document.getElementById('toggle-short-versions');
-  const toggleDates = document.getElementById('toggle-dates');
   const btnClearCache = document.getElementById('btn-clear-cache');
 
   // What the current session card shows: the latest of the anime being watched and
@@ -83,6 +74,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let closedAccounts = {};
   let copy = null;     // copying the list to AniList: its state (storage 'anilist_copy')
   let copySeen = null; // ...the result on screen, not shown again the next time
+  let malCopy = null;  // ...and AniList's titles to MyAnimeList (storage 'mal_copy')
 
   // ---------- No answer ----------
   // When the background doesn't answer (it isn't running, or nothing comes back), the page says so on
@@ -126,11 +118,12 @@ document.addEventListener('DOMContentLoaded', async () => {
   // left the popup blank for a while. The worker's answer then refreshes it.
   async function renderFromStorage() {
     const [local, session] = await Promise.all([
-      chrome.storage.local.get(['mal_tokens', 'mal_user_profile', 'settings', 'current_playback', 'current_reading', 'anilist_auth', 'anilist_copy', 'closed_accounts']),
+      chrome.storage.local.get(['mal_tokens', 'mal_user_profile', 'settings', 'current_playback', 'current_reading', 'anilist_auth', 'anilist_copy', 'mal_copy', 'closed_accounts']),
       (chrome.storage.session || chrome.storage.local).get('recent_syncs')
     ]);
     closedAccounts = local.closed_accounts || {};
     copy = local.anilist_copy || null;
+    malCopy = local.mal_copy || null;
     if (local.anilist_auth?.token) renderAniList({ configured: true, connected: true, user: local.anilist_auth.user });
     if (local.mal_tokens?.access_token) {
       renderLoggedIn(local.mal_user_profile || null, local.current_playback || null, local.current_reading || null,
@@ -214,14 +207,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   function applySettings(settings) {
     if (!settings) return;
     thresholdSlider.value = settings.syncThreshold || 80;
-    thresholdVal.textContent = `${thresholdSlider.value}%`;
-    toggleNotifications.checked = settings.notificationsEnabled !== false;
-    toggleAutoStatus.checked = settings.autoUpdateStatus !== false;
-    toggleAniSkip.checked = settings.useAniSkip !== false;
-    toggleManga.checked = settings.trackManga !== false;
-    toggleRewatch.checked = settings.trackRewatches === true;
-    toggleShortVersions.checked = settings.syncShortVersions !== false;
-    toggleDates.checked = settings.fillDates !== false;
+    renderThreshold();
+    for (const [id, key, on] of SWITCHES) document.getElementById(id).checked = on ? settings[key] !== false : settings[key] === true;
   }
 
   const SESSION_FRESH_MS = 15 * 60 * 1000;
@@ -245,8 +232,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       site: playback.site,
       malId: playback.malId || null,
       // MAL entry it matched (most sites don't name one): the list status button uses it
-      listId: playback.matchedMalId || playback.malId || null,
+      // (one only AniList has: its ID there, "al777")
+      listId: playback.aniList ? (aniList?.connected ? `al${playback.aniList.id}` : null) : playback.matchedMalId || playback.malId || null,
       malTitle: playback.malTitle || null,
+      aniList: playback.aniList || null, // only AniList has this anime
+      aniListRemoved: !!playback.aniListRemoved,
+      duration: playback.duration || 0,
       reason: playback.reason || null,
       shortVersion: playback.shortVersion || null,
       updatedAt: playback.updatedAt
@@ -315,7 +306,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else if (session.reason) {
       note = `Not syncing: ${session.reason}.`;
     } else if (session.aniList) {
-      note = "MyAnimeList doesn't have this manga, so it's saved on AniList only.";
+      note = `MyAnimeList doesn't have this ${session.kind}, so it's saved on AniList only.`;
     } else if (sv) {
       const min = (s) => { const m = s / 60; return `${m < 10 ? Math.round(m * 10) / 10 : Math.round(m)} min`; };
       note = `This site's version is ${min(sv.videoSeconds)}, MyAnimeList's is ${min(sv.malSeconds)}: ` +
@@ -332,7 +323,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // ---------- Your status on MyAnimeList (button on the Current Session card) ----------
-  // (on AniList, for a manga only AniList has: its ID is "al" + AniList's ID)
+  // (on AniList, for a title only AniList has: its ID is "al" + AniList's ID)
 
   const STATUS_OPTIONS = {
     anime: [['watching', 'Watching'], ['completed', 'Completed'], ['on_hold', 'On-Hold'], ['dropped', 'Dropped'], ['plan_to_watch', 'Plan to Watch']],
@@ -460,12 +451,17 @@ document.addEventListener('DOMContentLoaded', async () => {
       menu.appendChild(remove);
     }
 
-    menu.classList.remove('up');
     menu.classList.remove('hidden');
     button.setAttribute('aria-expanded', 'true');
     openMenu = { menu, button };
-    // The popup is only as tall as its content: open upwards when there's no room below
-    if (menu.getBoundingClientRect().bottom > window.innerHeight - 4) menu.classList.add('up');
+    // The popup is only as tall as its content: open upwards when there's no room below, and never
+    // past the edge (what is above the top can't be reached by scrolling)
+    menu.style.maxHeight = '';
+    const { top, bottom } = button.getBoundingClientRect();
+    const above = top - 8, below = window.innerHeight - bottom - 8;
+    const up = menu.offsetHeight > below && above > below;
+    menu.classList.toggle('up', up);
+    menu.style.maxHeight = `${Math.max(100, up ? above : below)}px`;
   }
 
   function openListMenu() {
@@ -824,7 +820,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!sessionEntry || sessionEntry.key !== st.key) {
       sessionEntry = { key: st.key, kind: st.kind, id: st.malId, progress: st.progress || 0, saved: st.progress || 0, total: st.total || 0 };
       sessionProgressBox.innerHTML = '';
-      sessionProgressBox.appendChild(buildStepper(sessionEntry, sessionHooks, isAniListId(st.malId) ? 'CH' : 'MAL'));
+      sessionProgressBox.appendChild(buildStepper(sessionEntry, sessionHooks, !isAniListId(st.malId) ? 'MAL' : st.kind === 'manga' ? 'CH' : 'EP'));
     } else if (!sessionEntry.saving && !sessionEntry.timer && !sessionEntry.editing) {
       // Nothing waiting here: follow MAL's count (it changes when an episode auto-syncs)
       sessionEntry.progress = sessionEntry.saved = st.progress || 0;
@@ -842,14 +838,84 @@ document.addEventListener('DOMContentLoaded', async () => {
   // shown: how many of AniList's titles are shown
   const AL_WAIT_MS = 3000; // a slow AniList doesn't hold up the list longer than this
   const LIST_PAGE = 50;
-  const myList = { al: null, source: 'all', shown: LIST_PAGE, kind: 'anime', status: 'watching', items: [], hasMore: false, loading: false, error: null, seq: 0, alSeq: 0, dirty: false };
+  // counts: { anime, manga }: how many titles are where (from the background; kept while a list loads)
+  const myList = { counts: {}, al: null, source: 'all', shown: LIST_PAGE, kind: 'anime', status: 'watching', items: [], hasMore: false, loading: false, error: null, seq: 0, alSeq: 0, dirty: false };
   const mlSource = document.getElementById('ml-source');
   const myListToast = makeToast(myListToastBox, myListToastText, document.getElementById('mylist-toast-action'));
 
-  // The status filter: our own button + menu (the browser's <select> list looked out of place)
-  function fillStatusSelect() {
-    mlStatusText.textContent = statusLabel(myList.kind, myList.status, false);
+  // One tab for each status. Short names, so that all five fit next to each other
+  function fillStatusTabs() {
+    mlTabs.replaceChildren(...STATUS_OPTIONS[myList.kind].map(([status, label]) => {
+      const tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'ml-tab';
+      tab.dataset.status = status;
+      tab.textContent = status.startsWith('plan') ? 'Planned' : label;
+      tab.title = label;
+      tab.addEventListener('click', () => {
+        if (status === myList.status) return;
+        myList.status = status;
+        markStatusTab();
+        myListToast.hide();
+        loadMyList();
+      });
+      return tab;
+    }));
+    markStatusTab();
     mlSearchInput.placeholder = `Search ${myList.kind} to add to your list…`;
+  }
+
+  function markStatusTab() {
+    for (const tab of mlTabs.children) {
+      const on = tab.dataset.status === myList.status;
+      tab.classList.toggle('active', on);
+      tab.setAttribute('aria-pressed', String(on));
+    }
+    renderCounts();
+  }
+
+  // Numbers on the site buttons and Anime / Manga: people looked for a title under the wrong one and took
+  // it for missing. Known only with AniList connected (that is when both whole lists are loaded)
+  function renderCounts() {
+    const show = (button, n) => { button.querySelector('span').textContent = n ?? ''; };
+    const here = myList.counts[myList.kind];
+    for (const btn of mlSource.children) show(btn, here?.[btn.dataset.source]?.[myList.status]);
+    for (const btn of document.querySelectorAll('.ml-kind-btn')) show(btn, myList.counts[btn.dataset.kind]?.[myList.source]?.titles);
+  }
+
+  // The other kind's numbers, once the list on screen is there
+  async function loadOtherCounts(seq) {
+    const kind = myList.kind === 'manga' ? 'anime' : 'manga';
+    if (myList.counts[kind]) return;
+    const res = await chrome.runtime.sendMessage({ type: 'GET_ANILIST_LIST', data: { kind, status: STATUS_OPTIONS[kind][0][0] } }).catch(() => null);
+    if (seq !== myList.alSeq || !res?.counts || res.locked) return;
+    myList.counts[kind] = res.counts;
+    renderCounts();
+  }
+
+  // Which list a title is on, on each site (null = not there). Kept on the row, for the numbers after a change
+  const listOf = (kind, t) => t?.status ? (t.repeating ? STATUS_OPTIONS[kind][0][0] : t.status) : null;
+  function whereIs(item, kind) {
+    if (item.where) return item.where;
+    const own = item.onList ? listOf(kind, item) : null;
+    if (isAniListId(item.id)) return (item.where = { mal: null, al: own });
+    const al = myList.al?.both[item.id];
+    return (item.where = item.mal ? { mal: listOf(kind, item.mal), al: own } : { mal: own, al: listOf(kind, al) });
+  }
+  function moveCounts(item, kind, res) {
+    const from = whereIs(item, kind), counts = myList.counts[kind];
+    const now = res.onList ? listOf(kind, res) : null;
+    const to = item.where = isAniListId(item.id) ? { mal: null, al: now } : { mal: now, al: res.anilist?.ok ? now : from.al };
+    if (!counts?.mal) return;
+    const move = (n, was, is) => { // was, is: the lists it is on
+      for (const s of new Set(was)) if (s) n[s]--;
+      for (const s of new Set(is)) if (s) n[s]++;
+      n.titles += Number(is.some(Boolean)) - Number(was.some(Boolean));
+    };
+    move(counts.mal, [from.mal], [to.mal]);
+    move(counts.al, [from.al], [to.al]);
+    move(counts.all, [from.mal, from.al], [to.mal, to.al]);
+    renderCounts();
   }
 
   // Closes the open status menu if it belongs to this part of the page
@@ -872,7 +938,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       myList.hasMore = false;
       myList.shown = LIST_PAGE;
       myList.dirty = false;
-      if (!aniList?.connected) myList.source = 'all';
+      if (!aniList?.connected) {
+        myList.source = 'all';
+        myList.counts = {};
+      }
     }
     renderMyList();
     // Changes on their way are saved first, so the fresh lists don't show the old state
@@ -905,20 +974,39 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (myList.source !== 'al') renderMyList(); // (AniList's list doesn't wait for this one)
   }
 
-  async function loadAniListPart(seq) {
+  async function loadAniListPart(seq, tries = 0) {
     let part;
     try {
       const res = await ask({ type: 'GET_ANILIST_LIST', data: { kind: myList.kind, status: myList.status } });
       if (!res?.success) throw new Error(res?.error || 'Could not load AniList');
       // extra: MAL's list doesn't have it under this status
       const items = (res.items || []).map(i => ({ ...i, onList: true, locked: !!res.locked, extra: i.mal?.status !== myList.status }));
-      part = { both: res.both || {}, items, counts: res.counts || null, locked: !!res.locked, error: res.error || null };
+      part = { both: res.both || {}, items, counts: res.counts, locked: !!res.locked, why: res.why, error: res.error || null };
     } catch (err) {
-      part = { both: {}, items: [], counts: null, error: err.message || 'Could not load AniList' };
+      part = { both: {}, items: [], error: err.message || 'Could not load AniList' };
     }
     if (seq !== myList.alSeq) return;
+    if (tries && !part.locked && !part.error && myList.error) return loadMyList(); // it's back: MAL's own rows are missing too
+    if (tries && part.error) return; // (what is shown already is better)
+    if (tries && part.locked) return retryLocked(seq, tries);
     myList.al = part;
+    // (not known: no number, instead of an old one)
+    if (part.counts) myList.counts[myList.kind] = part.counts;
+    else delete myList.counts[myList.kind];
     showAniListPart(seq);
+    if (part.counts && !part.locked) loadOtherCounts(seq);
+    if (part.locked) retryLocked(seq, tries);
+  }
+
+  // MyAnimeList's list didn't load. Mostly that is over in a moment: ask again by itself a few times
+  // (the page stays as it is meanwhile), then the user can
+  const RETRY_MS = 5000;
+  const RETRIES = 3;
+  function retryLocked(seq, tries) {
+    if (tries >= RETRIES) return;
+    setTimeout(() => {
+      if (seq === myList.alSeq && document.body.classList.contains('mylist-open')) loadAniListPart(seq, tries + 1);
+    }, RETRY_MS);
   }
 
   // It can come later than MAL's list: added then, once the user isn't in the middle of something
@@ -948,9 +1036,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       const on = btn.dataset.source === myList.source;
       btn.classList.toggle('active', on);
       btn.setAttribute('aria-pressed', String(on));
-      const n = myList.al?.counts?.[btn.dataset.source];
-      btn.querySelector('span').textContent = n == null ? '' : ` ${n}`;
     }
+    renderCounts();
   }
 
   // The status AniList / MAL has for a row's title, if it's another one than the row's own ('' = the same)
@@ -964,8 +1051,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       : `${kind === 'manga' ? 'CH' : 'EP'} ${there.progress}`;
 
   // After a change: what the lists have now. A new status never lowers AniList's count, − / + sets it
-  function noteChange(item, res, counted = false) {
+  function noteChange(item, kind, res, counted = false) {
     myList.dirty = true;
+    moveCounts(item, kind, res);
     if (!res.onList) return;
     const now = { status: res.status, repeating: !!res.repeating, progress: res.progress ?? item.progress };
     if (item.mal) item.mal = now;
@@ -1004,20 +1092,26 @@ document.addEventListener('DOMContentLoaded', async () => {
     const warning = loading || error || myList.source === 'mal' ? ''
       : !myList.al ? (aniList?.connected ? 'AniList is still loading…' : '')
       : myList.al.error ? `Only MyAnimeList is shown: ${myList.al.error}.`
-      : myList.al.locked ? 'MyAnimeList did not answer. Until it does, titles from AniList can\'t be changed here.' : '';
-    if (warning) note(warning, `empty-state-sm ${myList.al ? 'ml-al-error' : 'ml-al-loading'}`, true);
-    if (loading) {
-      note('Loading your list…', 'empty-state-sm');
-    } else if (error) {
+      : myList.al.locked ? `${(myList.al.why || 'MyAnimeList did not answer').replace(/\.$/, '')}. Until that works, titles from AniList can't be changed here.` : '';
+    const tryAgain = () => {
       const again = document.createElement('button');
       again.type = 'button';
       again.className = 'link-btn';
       again.textContent = 'Try again';
       again.addEventListener('click', () => loadMyList());
-      note(`${error.replace(/\.$/, '')}. `, 'error-msg', true).append(again);
+      return again;
+    };
+    if (warning) {
+      const box = note(warning, `empty-state-sm ${myList.al ? 'ml-al-error' : 'ml-al-loading'}`, true);
+      if (myList.al) box.append(' ', tryAgain());
+    }
+    if (loading) {
+      note('Loading your list…', 'empty-state-sm');
+    } else if (error) {
+      note(`${error.replace(/\.$/, '')}. `, 'error-msg', true).append(tryAgain());
     } else if (!rows.length) {
       const empty = note(`Nothing on your ${statusLabel(myList.kind, myList.status, false)} list${own ? ' on AniList' : myList.source === 'mal' ? ' on MyAnimeList' : ''}.`, 'empty-state-sm');
-      const n = own && myList.al.counts?.mal;
+      const n = own && myList.counts[myList.kind]?.mal?.[myList.status];
       if (n) {
         empty.append(document.createElement('br'), `MyAnimeList has ${n}. `);
         const copyThere = document.createElement('button');
@@ -1025,8 +1119,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         copyThere.className = 'link-btn';
         copyThere.textContent = 'Copy your list to AniList…';
         copyThere.addEventListener('click', () => {
-          showPage('settings'); // it says there what copying does
-          el('copy-setting').scrollIntoView({ block: 'center' });
+          openCopySettings(); // it says there what copying does
         });
         empty.append(copyThere);
       }
@@ -1159,6 +1252,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       },
       saved: (entry, res) => {
         const before = item.status;
+        whereIs(item, ctx.kind); // (before it changes)
         item.onList = !!res.onList;
         if (res.onList) {
           item.status = res.status;
@@ -1166,7 +1260,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         if (res.total > 0) item.total = res.total;
         syncSessionEntry(ctx.kind, item.id, res);
-        noteChange(item, res, true);
+        noteChange(item, ctx.kind, res, true);
         if (item.status !== before) refreshRow(item, ctx); // e.g. Plan to Watch → Watching
         else item.row?.querySelector('.ml-sources')?.replaceWith(buildSourceBadges(item, ctx));
         const offered = offerComplete(res, ctx.kind, myListToast, () =>
@@ -1248,6 +1342,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     try {
       const res = await sendChange(type, { kind: ctx.kind, malId: item.id, ...extra });
       if (!res?.success) throw new Error(res?.error || 'MyAnimeList did not accept the change');
+      whereIs(item, ctx.kind); // (before it changes)
       item.onList = !!res.onList;
       item.removed = !!res.removed;
       item.canUndo = !!res.canUndo;
@@ -1263,7 +1358,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         syncSessionEntry(ctx.kind, item.id, res);
       }
-      noteChange(item, res);
+      noteChange(item, ctx.kind, res);
       ctx.onChange?.();
       done(res);
       noteAniList(myListToast, res);
@@ -1434,25 +1529,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       myList.kind = btn.dataset.kind;
       myList.status = myList.kind === 'manga' ? 'reading' : 'watching';
       document.querySelectorAll('.ml-kind-btn').forEach(b => b.classList.toggle('active', b === btn));
-      fillStatusSelect();
+      fillStatusTabs();
       myListToast.hide();
       loadMyList();
       // Searching: the same words, now for manga (or anime)
       if (viewMyList.classList.contains('searching')) onSearchInput();
-    });
-  });
-  mlStatus.addEventListener('click', () => {
-    if (openMenu?.menu === mlStatusMenu) return closeListMenu();
-    showStatusMenu(mlStatus, mlStatusMenu, {
-      kind: myList.kind,
-      current: myList.status,
-      canRemove: false,
-      onPick: (status) => {
-        myList.status = status;
-        fillStatusSelect();
-        myListToast.hide();
-        loadMyList();
-      }
     });
   });
   mlMore.addEventListener('click', () => {
@@ -1460,7 +1541,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (myList.source !== 'al' && myList.hasMore) loadMyList(true);
     else renderMyList();
   });
-  fillStatusSelect();
+  fillStatusTabs();
 
   function renderRecentList(syncs) {
     // Nothing yet: one line instead of a box
@@ -1476,7 +1557,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       const a = document.createElement('a');
       a.className = 'recent-item';
       a.href = item.aniListId
-        ? `https://anilist.co/manga/${item.aniListId}`
+        ? `https://anilist.co/${isManga ? 'manga' : 'anime'}/${item.aniListId}`
         : isManga
         ? `https://myanimelist.net/manga/${item.mangaId}`
         : `https://myanimelist.net/anime/${item.animeId}`;
@@ -1519,6 +1600,62 @@ document.addEventListener('DOMContentLoaded', async () => {
     return `${Math.floor(elapsed / 86400)}d ago`;
   }
 
+  // ---------- Login on a phone ----------
+  // There the popup is a page over the whole browser. The background tells it to close, so that the
+  // login page can be seen, and opens this same page in a tab (popup.html?login) after the login.
+  const loginPage = new URLSearchParams(location.search).has('login');
+  let phoneLogin = null; // how the login went: { result: { site, name, error } }
+
+  // The tab under the popup (to go back to after the login), or this page's own tab
+  async function loginFrom() {
+    const tab = await (loginPage ? chrome.tabs.getCurrent() : chrome.tabs.query({ active: true, currentWindow: true }).then(t => t[0])).catch(() => null);
+    return { page: loginPage, tab: tab?.id ?? null };
+  }
+
+  function closeForLogin(site, box) {
+    window.close();
+    setTimeout(() => { // still here: this browser doesn't let it close by itself
+      box.textContent = `The ${site} page is open behind this one. Go back (←) to get to it.`;
+      box.classList.remove('hidden');
+    }, 1500);
+  }
+
+  function renderPhoneLogin() {
+    const r = loginPage ? phoneLogin?.result : null;
+    el('login-done').classList.toggle('hidden', !r);
+    if (!r) return;
+    const site = r.site === 'anilist' ? 'AniList' : 'MyAnimeList';
+    const offered = aniList?.configured && !aniList.connected && !closedAccounts.anilist;
+    el('login-done').classList.toggle('warn', !!r.error);
+    el('btn-login-done').textContent = r.error ? 'Close' : 'Done';
+    el('login-done-title').textContent = r.error ? `${site} login didn't work` : `Logged in to ${site}${r.name ? ` as ${r.name}` : ''}`;
+    el('login-done-next').textContent = r.error ? `${r.error.replace(/\.$/, '')}. You can try again below.`
+      : malConnected === null || !aniList ? '' // (not known yet)
+      : malConnected === false ? 'Now log in to MyAnimeList below: nothing syncs without it.'
+      : offered ? 'You can connect AniList too, below. "Done" takes you back.'
+      : 'All set: AniSync saves what you watch and read. "Done" takes you back.';
+  }
+
+  if (loginPage) {
+    const store = chrome.storage.session || chrome.storage.local;
+    store.get('phone_login').then((s) => { phoneLogin = s.phone_login || null; renderPhoneLogin(); }).catch(() => {});
+    chrome.storage.onChanged.addListener((changes) => {
+      if (!changes.phone_login) return;
+      phoneLogin = changes.phone_login.newValue || null;
+      renderPhoneLogin();
+    });
+    document.getElementById('btn-login-done').addEventListener('click', async () => {
+      chrome.runtime.sendMessage({ type: 'LOGIN_DONE', data: { tab: (await loginFrom()).tab } }).catch(() => {});
+    });
+  }
+
+  // Logged in to MyAnimeList from another page, or in a tab, while this one is open
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || malConnected !== false || !changes.mal_user_profile?.newValue) return;
+    authError.classList.add('hidden');
+    init();
+  });
+
   // Login handler
   btnLogin.addEventListener('click', async () => {
     btnLogin.disabled = true;
@@ -1526,13 +1663,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     authError.classList.add('hidden');
 
     try {
-      const res = await chrome.runtime.sendMessage({ type: 'LOGIN' });
-      if (res && res.success && res.pending) {
-        // Firefox / Android: login continues in the MyAnimeList tab that just opened
+      const res = await chrome.runtime.sendMessage({ type: 'LOGIN', data: await loginFrom() });
+      if (res && res.success && res.close) {
+        closeForLogin('MyAnimeList', authError);
+      } else if (res && res.success && res.pending && !loginPage) {
+        // Firefox on a computer: login continues in the MyAnimeList tab that just opened
         authError.textContent = 'Finish logging in on the MyAnimeList tab, then open AniSync again.';
         authError.classList.remove('hidden');
       } else if (res && res.success) {
-        init();
+        if (!res.pending) init();
       } else {
         authError.textContent = res?.error || 'Login failed. Please try again.';
         authError.classList.remove('hidden');
@@ -1590,6 +1729,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     el('anilist-setting').classList.toggle('hidden', !aniList?.configured || alKnown);
     el('toggle-anilist-card').checked = !closedAccounts.anilist;
+    renderPhoneLogin();
     renderCopy();
   }
 
@@ -1625,15 +1765,18 @@ document.addEventListener('DOMContentLoaded', async () => {
     btnLogin.click();
   });
 
-  // ---------- Copying the MyAnimeList list to AniList ----------
+  // ---------- Copying one list to the other ----------
   //
   // AniSync repeats changes on AniList, but doesn't bring over what was on MyAnimeList before that.
   // The background finds out what AniList lacks and does the copying. Here: its state (copy), as a
-  // line under the accounts and a row in Settings.
+  // line under the accounts and a row in Settings. The other way (malCopy) is only in Settings: it
+  // says how many titles it would add, and adds them after another click.
 
   const COPY_RUNNING = ['comparing', 'copying'];
-  const COPY_ABOUT = 'Adds every title on your MyAnimeList list, with its status, count, score and dates. ' +
-    'Nothing on AniList is lowered or removed. New titles also show in your AniList activity';
+  const COPY_ABOUT = 'Adds every title AniList is missing, with its status, count, score and dates. ' +
+    'Nothing there is lowered or removed. New titles also show in your AniList activity.';
+  const MAL_COPY_ABOUT = 'Adds every title MyAnimeList is missing, with its status, count, score and dates. ' +
+    'Titles already there stay as they are. You see how many it is first.';
   const countTitles = (n) => `${n} title${n === 1 ? '' : 's'}`;
 
   function copyText(c) {
@@ -1685,12 +1828,92 @@ document.addEventListener('DOMContentLoaded', async () => {
     el('btn-copy').classList.toggle('btn-anilist', !running);
     el('btn-copy').classList.toggle('btn-secondary', running);
     el('btn-copy-close').classList.toggle('hidden', running);
+    if (show || !both) el('copy-closed').classList.add('hidden');
 
-    el('copy-setting').classList.toggle('hidden', !both);
+    el('copy-group').classList.toggle('hidden', !both);
+    renderRoute('copy-setting', c, running);
     const names = c?.notThere?.length > 1 && !running ? ` Not there: ${c.notThere.map(t => t.title).join(', ')}.` : '';
     el('copy-setting-text').textContent = text && c.state !== 'offer' ? text + names : COPY_ABOUT;
     el('btn-copy-setting').textContent = running ? 'Stop' : 'Copy now';
+    renderMalCopy(both, running);
   }
+
+  // The line between the two sites fills up while titles go over
+  function renderRoute(id, c, running) {
+    el(id).classList.toggle('running', running);
+    const share = c?.state === 'done' ? 1 : c?.total && c.state !== 'ready' ? c.next / c.total : 0;
+    el(id).style.setProperty('--done', `${Math.round(share * 100)}%`);
+  }
+
+  function malCopyText(c) {
+    const some = (titles) => titles.length > 3 ? `${titles.slice(0, 3).join(', ')} and ${titles.length - 3} more` : titles.join(', ');
+    const lacking = c.notThere?.length ? ` MyAnimeList doesn't have ${some(c.notThere)}.` : '';
+    const refused = c.failed?.length ? ` MyAnimeList refused ${some(c.failed)}.` : '';
+    const why = String(c.problem || c.error || '').replace(/\.$/, '');
+    const minutes = Math.max(1, Math.ceil((c.total - c.next) / (c.perMinute || 25)));
+    switch (c.state) {
+      case 'comparing':
+        return why ? `${why}. Trying again soon…` : 'Comparing your lists…';
+      case 'ready':
+        return `${countTitles(c.total)} on AniList ${c.total === 1 ? 'isn\'t' : 'aren\'t'} on MyAnimeList yet. Adding ${c.total === 1 ? 'it' : 'them'} takes about ${minutes} min.` + lacking;
+      case 'copying':
+        return `Adding to MyAnimeList: ${c.next} of ${c.total}. ` + (why ? `${why}, going on soon…` : `About ${minutes} min left, you can close this.`);
+      case 'done':
+        return (c.done ? `Added ${countTitles(c.done)} to MyAnimeList.` : lacking || refused ? 'Nothing else to add.' : 'MyAnimeList has everything on your AniList list.') + lacking + refused;
+      case 'stopped':
+        return `Stopped: ${c.done} of ${c.total} added to MyAnimeList.`;
+      case 'failed':
+        return `Stopped: ${why}.`;
+      default:
+        return '';
+    }
+  }
+
+  // An old count may be wrong by now: start with a new one
+  const READY_MS = 60 * 60 * 1000;
+  function malCopyNow() {
+    const c = malCopy && malCopy.userId === aniList?.user?.id ? malCopy : null;
+    return c?.state === 'ready' && Date.now() - c.comparedAt > READY_MS ? null : c;
+  }
+
+  // One copy at a time: the other button waits
+  function renderMalCopy(both, copying) {
+    const c = both ? malCopyNow() : null;
+    const running = COPY_RUNNING.includes(c?.state);
+    renderRoute('mal-copy-setting', c, running);
+    el('mal-copy-text').textContent = c ? malCopyText(c) : MAL_COPY_ABOUT;
+    el('mal-copy-text').title = c?.notThere?.length > 3 ? `Not on MyAnimeList: ${c.notThere.join(', ')}` : '';
+    el('mal-copy-text').setAttribute('aria-live', c?.state === 'copying' ? 'off' : 'polite'); // not every single title
+    el('btn-mal-copy').textContent = running ? 'Stop'
+      : { ready: `Add ${countTitles(c?.total)}`, stopped: 'Continue', failed: 'Try again' }[c?.state] || 'Copy now';
+    el('btn-mal-copy').classList.toggle('btn-primary', c?.state === 'ready');
+    el('btn-mal-copy').classList.toggle('btn-secondary', c?.state !== 'ready');
+    el('btn-mal-copy-cancel').classList.toggle('hidden', c?.state !== 'ready');
+    el('btn-mal-copy').disabled = copying;
+    el('btn-copy').disabled = el('btn-copy-setting').disabled = running;
+  }
+
+  async function changeMalCopy(step) {
+    el('btn-mal-copy').disabled = true;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'MAL_COPY', data: { step } });
+      if (!res?.success) throw new Error(res?.error || 'try again');
+    } catch (err) {
+      malCopy = { userId: aniList?.user?.id, state: 'failed', error: err.message || 'try again' };
+    }
+    renderCopy();
+  }
+  el('btn-mal-copy').addEventListener('click', () => {
+    const state = malCopyNow()?.state;
+    changeMalCopy(COPY_RUNNING.includes(state) ? 'stop' : ['ready', 'stopped', 'failed'].includes(state) ? 'copy' : 'check');
+  });
+  el('btn-mal-copy-cancel').addEventListener('click', () => changeMalCopy('stop'));
+
+  function openCopySettings() {
+    showPage('settings');
+    el('copy-group').scrollIntoView({ block: 'center' });
+  }
+  el('btn-copy-closed').addEventListener('click', openCopySettings);
 
   async function startOrStopCopy(e) {
     const stop = COPY_RUNNING.includes(copy?.state);
@@ -1701,9 +1924,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (!res?.success) throw new Error(res?.error || 'try again');
     } catch (err) {
       copy = { userId: aniList?.user?.id, startedAt: Date.now(), state: 'failed', error: err.message || 'try again' };
-      renderCopy();
     }
     btn.disabled = false;
+    renderCopy();
   }
   el('btn-copy').addEventListener('click', startOrStopCopy);
   el('btn-copy-setting').addEventListener('click', startOrStopCopy);
@@ -1711,10 +1934,23 @@ document.addEventListener('DOMContentLoaded', async () => {
     copySeen = null;
     saveClosed('copy', `${copy?.userId}:${copy?.state === 'offer' ? 'offer' : copy?.startedAt}`);
     renderCopy();
+    // Closed before everything was copied: say where it is
+    if (copy?.state !== 'done') {
+      el('copy-closed').classList.remove('hidden');
+      el('btn-copy-closed').focus();
+    }
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== 'local' || !changes.anilist_copy) return;
-    copy = changes.anilist_copy.newValue || null;
+    if (area !== 'local' || !(changes.anilist_copy || changes.mal_copy)) return;
+    if (changes.anilist_copy) copy = changes.anilist_copy.newValue || null;
+    if (changes.mal_copy) {
+      const was = malCopy?.state;
+      malCopy = changes.mal_copy.newValue || null;
+      if (was === 'copying' && malCopy?.state !== 'copying') { // the title being watched may be on the list now
+        listState = null;
+        updateSessionUI();
+      }
+    }
     renderCopy();
   });
 
@@ -1768,9 +2004,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       // First, while the click still counts: Firefox (and updates) can lack this access
       const granted = await chrome.permissions.request({ origins: ANILIST_ORIGINS });
       if (granted === false) throw new Error('AniSync needs access to anilist.co to connect.');
-      const res = await chrome.runtime.sendMessage({ type: 'ANILIST_LOGIN' });
+      const res = await chrome.runtime.sendMessage({ type: 'ANILIST_LOGIN', data: await loginFrom() });
       if (!res?.success) throw new Error(res?.error);
-      await refreshAniList();
+      if (res.close) closeForLogin('AniList', aniListError);
+      else await refreshAniList();
     } catch (err) {
       showAniListError(err);
     } finally {
@@ -1822,7 +2059,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         : {
           type: 'SYNC_EPISODE',
-          data: { animeTitle: session.title, episodeNumber: session.number, malId: session.malId }
+          data: { animeTitle: session.title, episodeNumber: session.number, malId: session.malId, duration: session.duration, force: true }
         });
 
       if (res && res.success && (res.removed || res.waiting)) {
@@ -1831,8 +2068,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         btnForceSync.textContent = 'Force Sync Now';
       } else if (res && res.success) {
         btnForceSync.textContent = 'Synced ✓';
-        if (latestReading?.aniListRemoved) {
-          latestReading = { ...latestReading, aniListRemoved: false };
+        if (session.aniListRemoved) {
+          if (session.kind === 'manga') latestReading = { ...latestReading, aniListRemoved: false };
+          else latestPlayback = { ...latestPlayback, aniListRemoved: false };
           updateSessionUI();
         }
         setTimeout(() => {
@@ -1904,6 +2142,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         session.malId = res.entry.id;
         session.listId = res.entry.id;
         session.malTitle = res.entry.title;
+        session.aniList = null;
+        session.aniListRemoved = false;
         matchText.textContent = `MAL: ${res.entry.title}`;
         matchText.title = matchText.textContent;
         renderListStatus();
@@ -1945,65 +2185,47 @@ document.addEventListener('DOMContentLoaded', async () => {
   btnMyList.addEventListener('click', () => showPage(currentPage() === 'mylist' ? 'main' : 'mylist'));
   btnMyListBack.addEventListener('click', () => showPage('main'));
 
-  // Threshold slider change
-  thresholdSlider.addEventListener('input', (e) => {
-    thresholdVal.textContent = `${e.target.value}%`;
-  });
+  // ---------- Settings page ----------
 
-  thresholdSlider.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.syncThreshold = parseInt(e.target.value, 10);
-    await chrome.storage.local.set({ settings });
-  });
+  // The switches: element, name in the settings, and whether it is on by itself
+  const SWITCHES = [
+    ['toggle-aniskip', 'useAniSkip', true],
+    ['toggle-short-versions', 'syncShortVersions', true], // episodes the site has cut
+    ['toggle-auto-status', 'autoUpdateStatus', true],
+    ['toggle-manga', 'trackManga', true],
+    ['toggle-dates', 'fillDates', true],
+    ['toggle-rewatch', 'trackRewatches', false],
+    ['toggle-notifications', 'notificationsEnabled', true]
+  ];
 
-  // Notification toggle change
-  toggleNotifications.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.notificationsEnabled = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
+  // One after the other: two quick clicks would both read the old settings, and one would be lost
+  let settingsSaved = Promise.resolve();
+  function saveSetting(key, value) {
+    settingsSaved = settingsSaved.then(async () => {
+      const { settings = {} } = await chrome.storage.local.get('settings');
+      await chrome.storage.local.set({ settings: { ...settings, [key]: value } });
+    }).catch((err) => console.warn('Could not save the setting:', err.message));
+  }
+  for (const [id, key] of SWITCHES) document.getElementById(id).addEventListener('change', (e) => saveSetting(key, e.target.checked));
 
-  // Auto status toggle change
-  toggleAutoStatus.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.autoUpdateStatus = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
-
-  // AniSkip toggle change
-  toggleAniSkip.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.useAniSkip = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
-
-  // Manga toggle change
-  toggleManga.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.trackManga = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
-
-  // Rewatch / reread tracking toggle
-  toggleRewatch.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.trackRewatches = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
-
-  // Start / finish dates
-  toggleDates.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.fillDates = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
-
-  // Count episodes the site shortened (e.g. scenes cut)
-  toggleShortVersions.addEventListener('change', async (e) => {
-    const { settings = {} } = await chrome.storage.local.get('settings');
-    settings.syncShortVersions = e.target.checked;
-    await chrome.storage.local.set({ settings });
-  });
+  // The slider is the point on an episode of 24 minutes where it counts, by the rule of the background
+  // (buildSyncPlan): at the threshold, or 15 s before the ending if that comes first. The ending is the
+  // background's estimate for this length (estimateCreditsSeconds)
+  const EPISODE_SECONDS = 24 * 60;
+  const LATEST_SECONDS = Math.round(EPISODE_SECONDS - (60 + 0.06 * EPISODE_SECONDS) - 15);
+  function renderThreshold() {
+    const percent = Number(thresholdSlider.value);
+    const at = Math.min(EPISODE_SECONDS * percent / 100, LATEST_SECONDS);
+    const clock = `${Math.floor(at / 60)}:${String(Math.floor(at % 60)).padStart(2, '0')}`;
+    thresholdVal.textContent = `${percent}%`;
+    document.getElementById('threshold-when').textContent = `An episode of 24 minutes counts at ${clock}, ` +
+      (at === LATEST_SECONDS ? 'just before the ending starts.' : 'or at the ending if that starts sooner.');
+    document.getElementById('threshold-fill').style.width = `${at / EPISODE_SECONDS * 100}%`;
+    thresholdSlider.setAttribute('aria-valuetext', `${percent}%, ${clock} into an episode of 24 minutes`);
+  }
+  thresholdSlider.addEventListener('input', renderThreshold);
+  thresholdSlider.addEventListener('change', () => saveSetting('syncThreshold', parseInt(thresholdSlider.value, 10)));
+  renderThreshold();
 
   // ---------- Site list info (stays hidden: the built-in list is fixed) ----------
   const siteListRow = document.getElementById('site-list-row');
@@ -2107,7 +2329,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!sites || sites.length === 0) {
       const empty = document.createElement('div');
       empty.className = 'empty-state-sm';
-      empty.textContent = 'No sites added yet.';
+      empty.textContent = 'No sites added yet. Open a site, then press Enable in AniSync.';
       userSitesList.appendChild(empty);
       return;
     }
@@ -2280,8 +2502,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const st = listState;
     if (!newest || !st?.key || st.loading || st.busy || !currentSession) return;
     if (Date.now() - (newest.syncedAt || 0) > 30 * 1000) return;
-    const id = st.kind === 'manga' ? (newest.aniListId ? `al${newest.aniListId}` : newest.kind === 'manga' ? newest.mangaId : null)
-      : (newest.kind !== 'manga' ? newest.animeId : null);
+    const id = (newest.kind === 'manga' ? 'manga' : 'anime') !== st.kind ? null
+      : newest.aniListId ? `al${newest.aniListId}` : newest.mangaId || newest.animeId;
     if (String(id) !== String(st.malId)) return;
     if (sessionEntry?.key === st.key && (sessionEntry.timer || sessionEntry.saving || sessionEntry.editing)) return;
     loadListStatus(currentSession);

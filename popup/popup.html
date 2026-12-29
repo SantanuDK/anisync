@@ -38,6 +38,15 @@
       <div class="setting-desc">AniSync isn't answering. Close the browser completely, then open it again.</div>
     </div>
 
+    <!-- Only on the page a login on a phone ends on (popup.html?login) -->
+    <div id="login-done" class="card login-done main-only hidden" role="status">
+      <div class="login-done-info">
+        <div id="login-done-title" class="login-done-title"></div>
+        <div id="login-done-next" class="login-done-next"></div>
+      </div>
+      <button id="btn-login-done" class="btn btn-primary btn-sm" type="button">Done</button>
+    </div>
+
     <!-- Sites that synced from another computer but still need access here -->
     <div id="site-access-banner" class="card warn-card main-only hidden">
       <div class="setting-desc"><span id="site-access-count">0</span> of your sites need access on this browser.</div>
@@ -134,6 +143,12 @@
             <path fill="currentColor" d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/>
           </svg>
         </button>
+      </div>
+
+      <!-- Shown once, right after closing the offer -->
+      <div id="copy-closed" class="account-note hidden" role="status">
+        <span>You can still do this in Settings.</span>
+        <button id="btn-copy-closed" class="link-btn" type="button">Open Settings</button>
       </div>
     </div>
 
@@ -234,8 +249,8 @@
         </button>
         <span class="settings-heading">My List</span>
         <div class="ml-kind" role="group" aria-label="Anime or manga">
-          <button class="ml-kind-btn active" type="button" data-kind="anime">Anime</button>
-          <button class="ml-kind-btn" type="button" data-kind="manga">Manga</button>
+          <button class="ml-kind-btn active" type="button" data-kind="anime">Anime<span></span></button>
+          <button class="ml-kind-btn" type="button" data-kind="manga">Manga<span></span></button>
         </div>
       </div>
       <!-- Search MyAnimeList and add a title straight to one of your lists -->
@@ -251,15 +266,10 @@
           </svg>
         </button>
       </div>
-      <div class="list-status-wrap ml-filter">
-        <button id="ml-status" class="ml-status-select" type="button" aria-haspopup="menu" aria-expanded="false" title="Show status">
-          <span id="ml-status-text">Watching</span>
-          <span class="list-status-caret" aria-hidden="true"></span>
-        </button>
-        <div id="ml-status-menu" class="list-status-menu hidden" role="menu"></div>
-      </div>
+      <!-- Watching, Completed, … (popup.js: fillStatusTabs). Always in view: a menu had no room in a short popup -->
+      <div id="ml-tabs" class="ml-tabs" role="group" aria-label="Which list to show"></div>
       <!-- With AniList connected: both lists together, or just one of them -->
-      <div id="ml-source" class="ml-kind ml-source hidden" role="group" aria-label="Which list to show">
+      <div id="ml-source" class="ml-kind ml-source hidden" role="group" aria-label="From which site">
         <button class="ml-source-btn active" type="button" data-source="all">All<span></span></button>
         <button class="ml-source-btn" type="button" data-source="mal">MyAnimeList<span></span></button>
         <button class="ml-source-btn" type="button" data-source="al">AniList<span></span></button>
@@ -285,130 +295,145 @@
         </button>
         <span class="settings-heading">Settings</span>
       </div>
-      <div id="settings-panel" class="settings-panel">
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Sync Threshold</div>
-            <div class="setting-desc">Percentage of episode to watch before updating MAL</div>
+
+      <!-- The sync threshold, drawn as an episode: the slider is the point where it counts -->
+      <section class="set-group">
+        <h2 class="set-title">When an episode counts</h2>
+        <div class="card set-card">
+          <div class="when-head">
+            <output id="threshold-val" class="when-val" for="threshold-slider">80%</output>
+            <p id="threshold-when" class="when-text">--</p>
           </div>
-          <div class="slider-wrapper">
-            <input type="range" id="threshold-slider" min="50" max="95" step="5" value="80">
-            <span id="threshold-val">80%</span>
+          <div class="when-line">
+            <div class="when-track"><span id="threshold-fill" class="when-fill"></span><span class="when-ending"></span></div>
+            <input type="range" id="threshold-slider" min="50" max="95" step="5" value="80" aria-label="How much of an episode to watch before it counts">
           </div>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Desktop Notifications</div>
-            <div class="setting-desc">Show alert when episode is synced</div>
-          </div>
-          <label class="toggle-switch">
-            <input type="checkbox" id="toggle-notifications" checked>
-            <span class="toggle-slider"></span>
+          <div class="when-times" aria-hidden="true"><span>0:00</span><span>12:00</span><span>Ending</span></div>
+          <label class="setting-row">
+            <span>
+              <span class="setting-name">Use AniSkip Ending Times</span>
+              <span class="setting-desc">Exact ending times from other viewers, not an estimate. Sends only the anime ID, episode number and video length to AniSkip.</span>
+            </span>
+            <span class="toggle-switch"><input type="checkbox" id="toggle-aniskip" checked><span class="toggle-slider"></span></span>
+          </label>
+          <label class="setting-row">
+            <span>
+              <span class="setting-name">Sync Shortened Episodes</span>
+              <span class="setting-desc">Also count episodes the site has cut, for example with scenes missing.</span>
+            </span>
+            <span class="toggle-switch"><input type="checkbox" id="toggle-short-versions" checked><span class="toggle-slider"></span></span>
           </label>
         </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Update List Status</div>
-            <div class="setting-desc">Set Watching / Completed automatically</div>
-          </div>
-          <label class="toggle-switch">
+      </section>
+
+      <!-- Switches: the whole tile is the button -->
+      <section class="set-group">
+        <h2 class="set-title">What AniSync does for you</h2>
+        <div class="tiles">
+          <label class="tile">
             <input type="checkbox" id="toggle-auto-status" checked>
-            <span class="toggle-slider"></span>
+            <span class="tile-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M4 12h6M4 18h6M13.5 16l2.5 2.5L21 13"/></svg>
+              <span class="setting-name">Update List Status</span>
+              <span class="setting-desc">Moves titles to Watching and Completed.</span>
+            </span>
           </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Track Manga</div>
-            <div class="setting-desc">Update chapters read when you finish a chapter or move on to the next one</div>
-          </div>
-          <label class="toggle-switch">
+          <label class="tile">
             <input type="checkbox" id="toggle-manga" checked>
-            <span class="toggle-slider"></span>
+            <span class="tile-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 3.5 4.8v13.4c3.5-.3 6.5.2 8.5 1.7 2-1.5 5-2 8.5-1.7V4.8C17 4.5 14 5 12 6.5zM12 6.5v13.4"/></svg>
+              <span class="setting-name">Track Manga</span>
+              <span class="setting-desc">Saves chapters as you finish them.</span>
+            </span>
           </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Track Rewatches &amp; Rereads</div>
-            <div class="setting-desc">On a Completed title: mark Rewatching / Rereading on MAL, and add 1 to the rewatch count when you reach the last episode or chapter</div>
-          </div>
-          <label class="toggle-switch">
-            <input type="checkbox" id="toggle-rewatch">
-            <span class="toggle-slider"></span>
-          </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Fill In Start &amp; Finish Dates</div>
-            <div class="setting-desc">Add today's date when you watch episode 1 or finish the last one (manga: chapters). Dates you already have are never changed</div>
-          </div>
-          <label class="toggle-switch">
+          <label class="tile">
             <input type="checkbox" id="toggle-dates" checked>
-            <span class="toggle-slider"></span>
+            <span class="tile-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5.5h14a1 1 0 0 1 1 1V19a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V6.5a1 1 0 0 1 1-1zM4 10h16M8.5 3v4M15.5 3v4M9 15l2 2 4-4"/></svg>
+              <span class="setting-name">Fill In Start &amp; Finish Dates</span>
+              <span class="setting-desc">Adds today on the first and last episode. Never changes a date you have.</span>
+            </span>
           </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Sync Shortened Episodes</div>
-            <div class="setting-desc">Count episodes even when the site's version is much shorter than MyAnimeList's (e.g. scenes cut). Turn off to only sync full-length episodes</div>
-          </div>
-          <label class="toggle-switch">
-            <input type="checkbox" id="toggle-short-versions" checked>
-            <span class="toggle-slider"></span>
+          <label class="tile">
+            <input type="checkbox" id="toggle-rewatch">
+            <span class="tile-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 0 1 14-4.5L20 8.5M20 4v4.5h-4.5M20 13a8 8 0 0 1-14 4.5L4 15.5M4 20v-4.5h4.5"/></svg>
+              <span class="setting-name">Track Rewatches &amp; Rereads</span>
+              <span class="setting-desc">Marks a Completed title as Rewatching and counts each time.</span>
+            </span>
           </label>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Use AniSkip Ending Times</div>
-            <div class="setting-desc">Sync when the ending starts, using community timestamps (sends only the anime ID, episode number and video length to AniSkip)</div>
-          </div>
-          <label class="toggle-switch">
-            <input type="checkbox" id="toggle-aniskip" checked>
-            <span class="toggle-slider"></span>
+          <label class="tile wide">
+            <input type="checkbox" id="toggle-notifications" checked>
+            <span class="tile-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5a2.2 2.2 0 0 0 4 0"/></svg>
+              <span class="setting-name">Desktop Notifications</span>
+              <span class="setting-desc">Tells you when something was saved.</span>
+            </span>
           </label>
-        </div>
-        <!-- Only while AniList isn't connected -->
-        <div id="anilist-setting" class="setting-row hidden">
-          <div>
-            <div class="setting-name">Offer AniList</div>
-            <div class="setting-desc">Show the AniList card on the main page, so you can connect it</div>
-          </div>
-          <label class="toggle-switch">
+          <!-- Only while AniList isn't connected -->
+          <label id="anilist-setting" class="tile wide hidden">
             <input type="checkbox" id="toggle-anilist-card" checked>
-            <span class="toggle-slider"></span>
+            <span class="tile-body">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7H7a5 5 0 0 0 0 10h2M15 7h2a5 5 0 0 1 0 10h-2M8.5 12h7"/></svg>
+              <span class="setting-name">Offer AniList</span>
+              <span class="setting-desc">Shows the AniList card on the main page, so you can connect it.</span>
+            </span>
           </label>
         </div>
-        <!-- Only while both accounts are connected -->
-        <div id="copy-setting" class="setting-row hidden">
-          <div>
-            <div class="setting-name">Copy My List to AniList</div>
-            <div id="copy-setting-text" class="setting-desc">--</div>
+      </section>
+
+      <!-- Only while both accounts are connected -->
+      <section id="copy-group" class="set-group hidden">
+        <h2 class="set-title">Copy between your lists</h2>
+        <div class="card set-card">
+          <div id="copy-setting" class="route to-al">
+            <div class="route-line" aria-hidden="true"><span class="route-end mal">MAL</span><span class="route-way"><span></span></span><span class="route-end al">A.</span></div>
+            <div class="route-do"><button id="btn-copy-setting" class="btn btn-secondary btn-sm" type="button">Copy now</button></div>
+            <div class="route-text">
+              <div class="setting-name">MyAnimeList to AniList</div>
+              <div id="copy-setting-text" class="setting-desc">--</div>
+            </div>
           </div>
-          <button id="btn-copy-setting" class="btn btn-secondary btn-sm" type="button">Copy now</button>
-        </div>
-        <div class="setting-row">
-          <div>
-            <div class="setting-name">Wrong Title Matched?</div>
-            <div class="setting-desc">Forget saved title matches and re-search MAL</div>
+          <div id="mal-copy-setting" class="route to-mal">
+            <div class="route-line" aria-hidden="true"><span class="route-end al">A.</span><span class="route-way"><span></span></span><span class="route-end mal">MAL</span></div>
+            <div class="route-do">
+              <button id="btn-mal-copy-cancel" class="link-btn hidden" type="button">Cancel</button>
+              <button id="btn-mal-copy" class="btn btn-secondary btn-sm" type="button">Copy now</button>
+            </div>
+            <div class="route-text">
+              <div class="setting-name">AniList to MyAnimeList</div>
+              <div id="mal-copy-text" class="setting-desc" aria-live="polite">--</div>
+            </div>
           </div>
-          <button id="btn-clear-cache" class="btn btn-secondary btn-sm">Reset</button>
         </div>
-        <div id="site-list-row" class="setting-row hidden">
-          <div>
-            <div class="setting-name">Site List</div>
-            <div id="site-list-info" class="setting-desc">--</div>
-          </div>
-          <button id="btn-refresh-sites" class="btn btn-secondary btn-sm">Update now</button>
-        </div>
-        <div class="setting-row setting-col">
-          <div>
+      </section>
+
+      <section class="set-group">
+        <h2 class="set-title">Sites and matches</h2>
+        <div class="card set-card">
+          <div class="set-sites">
             <div class="setting-name">Your Sites</div>
-            <div class="setting-desc">Sites you enabled — synced with your browser account</div>
+            <div class="setting-desc">Sites you enabled. They follow your browser account.</div>
+            <div id="user-sites-list" class="user-sites-list">
+              <div class="empty-state-sm">No sites added yet. Open a site, then press Enable in AniSync.</div>
+            </div>
           </div>
-          <div id="user-sites-list" class="user-sites-list">
-            <div class="empty-state-sm">No sites added yet.</div>
+          <div id="site-list-row" class="setting-row hidden">
+            <div>
+              <div class="setting-name">Site List</div>
+              <div id="site-list-info" class="setting-desc">--</div>
+            </div>
+            <button id="btn-refresh-sites" class="btn btn-secondary btn-sm">Update now</button>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-name">Wrong Title Matched?</div>
+              <div class="setting-desc">Forgets the matches AniSync found, so it searches again. Matches you fixed yourself stay.</div>
+            </div>
+            <button id="btn-clear-cache" class="btn btn-secondary btn-sm">Reset</button>
           </div>
         </div>
-      </div>
+      </section>
     </div>
 
     <!-- Footer -->

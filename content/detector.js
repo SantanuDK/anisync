@@ -541,6 +541,7 @@
             malTitle: ready && plan.malTitle ? plan.malTitle : null,
             // The entry that was matched (most sites don't name one): the popup's list status button
             matchedMalId: ready && plan.malId ? plan.malId : null,
+            aniList: ready && plan.aniList ? plan.aniList : null, // only AniList has it: { id, title }
             reason: ready && !plan.eligible ? plan.reason || null : null,
             shortVersion: ready && plan.eligible ? plan.shortVersion || null : null,
             percentage,
@@ -579,12 +580,12 @@
 
       send({
         type: 'SYNC_EPISODE',
-        data: { animeTitle: meta.title, episodeNumber: episode, malId: meta.malId }
+        data: { animeTitle: meta.title, episodeNumber: episode, malId: meta.malId, duration }
       }).then((res) => {
         if (currentMeta !== syncedMeta) return; // Episode changed meanwhile
         if (res?.success) {
           syncState = 'done';
-          console.log('[AniSync] Synced with MyAnimeList:', res.message || res.anime?.title);
+          console.log('[AniSync] Synced:', res.message || res.anime?.title);
         } else {
           syncState = 'idle';
           retryAt = Date.now() + SYNC_RETRY_MS;
