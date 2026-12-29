@@ -469,6 +469,24 @@ class AniListClient {
     return { total, progress: entry?.progress || 0, status: entry ? malStatusOf(kind, entry.status) : null, repeating: entry?.status === 'REPEATING' };
   }
 
+  // What AniList has for one MAL title: { id, entry }, entry in the words of the popup (null = not on the
+  // user's list). null = AniList doesn't have the title. n: the episode / chapter it must have.
+  // part: { id, offset } when this is AniList's second part of it; its episodes are counted on, like MAL does.
+  // A change on its way is waited for, without holding up the next one
+  async readFor(kind, malId, n = 0, part = null) {
+    await this._queue;
+    try {
+      const { mediaId, entry } = await this._read(kind, part ? `al${part.id}` : malId, { find: !part, n });
+      return {
+        id: mediaId,
+        entry: entry && { status: malStatusOf(kind, entry.status), repeating: entry.status === 'REPEATING', progress: (entry.progress || 0) + (part?.offset || 0) }
+      };
+    } catch (err) {
+      if (err.notFound) return null;
+      throw err;
+    }
+  }
+
   async _save(mediaId, fields, copying = false) {
     if (!copying) this._lists = {};
     return this._request(ANILIST_SAVE, { mediaId, ...fields }, await this._token());

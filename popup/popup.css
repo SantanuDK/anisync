@@ -642,7 +642,16 @@ input:checked + .toggle-slider:before {
   margin: -4px 0 8px;
 }
 
+.match-line .ml-sources {
+  flex-shrink: 0;
+}
+
+.match-line .ml-sources:empty {
+  display: none;
+}
+
 .match-line .setting-desc {
+  flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1088,6 +1097,41 @@ body:not(.mylist-open) #view-mylist {
 
 .ml-title:hover {
   color: var(--accent-primary);
+}
+
+.ml-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+/* The icon is small, the place to tap isn't */
+.ml-copy {
+  flex-shrink: 0;
+  display: flex;
+  margin: -5px 0;
+  padding: 6px;
+  border: none;
+  border-radius: 6px;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ml-copy svg {
+  width: 13px;
+  height: 13px;
+  fill: currentColor;
+}
+
+.ml-copy:hover,
+.ml-copy:focus-visible {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.ml-copy.copied {
+  color: var(--success);
 }
 
 .ml-meta {
@@ -1898,8 +1942,19 @@ body:not(.mylist-open) #view-mylist {
   background: #0277B8;
 }
 
-.src-badge:hover,
-.src-badge:focus-visible {
+/* AniList doesn't have it, or nobody knows */
+.src-badge.faint {
+  background: none;
+  box-shadow: inset 0 0 0 1px rgba(2, 169, 255, 0.5);
+  color: #7CC8F0;
+}
+
+.src-badge.checking {
+  opacity: 0.5;
+}
+
+.src-badge[href]:hover,
+.src-badge[href]:focus-visible {
   filter: brightness(1.25);
 }
 

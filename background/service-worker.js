@@ -933,7 +933,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'UPDATE_PLAYBACK_STATUS': {
-          const { animeTitle, episodeNumber, malId, malTitle, matchedMalId, aniList, percentage, currentTime, duration, site, eligible, reason, shortVersion } = message.data;
+          const { animeTitle, episodeNumber, malId, malTitle, matchedMalId, aniList, aniListPart: part, percentage, currentTime, duration, site, eligible, reason, shortVersion } = message.data;
           const { current_playback: prev } = await chrome.storage.local.get('current_playback');
 
           const sameShow = !!prev && normTitle(prev.animeTitle) === normTitle(animeTitle);
@@ -954,6 +954,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               matchedMalId: Number(matchedMalId) > 0 ? Number(matchedMalId)
                 : (!onAniList && sameShow && prev.matchedMalId) || null,
               aniList: onAniList,
+              aniListPart: aniListPart(part) || (eligible == null && sameShow && prev.aniListPart) || null,
               // (the popup asks MAL about its own titles)
               aniListRemoved: !!onAniList && await isRemovedEntry('anime', `al${onAniList.id}`),
               percentage,
@@ -1029,7 +1030,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const { [key]: cur } = await chrome.storage.local.get(key);
           const curTitle = k === 'manga' ? cur?.mangaTitle : cur?.animeTitle;
           if (cur && normTitle(curTitle) === normTitle(title)) {
-            await chrome.storage.local.set({ [key]: { ...cur, malId: entry.id, malTitle: entry.title, aniList: null, aniListRemoved: false, ...(k === 'anime' ? { matchedMalId: entry.id } : {}) } });
+            await chrome.storage.local.set({ [key]: { ...cur, malId: entry.id, malTitle: entry.title, aniList: null, aniListPart: null, aniListRemoved: false, ...(k === 'anime' ? { matchedMalId: entry.id } : {}) } });
           }
           sendResponse({ success: true, entry: { id: entry.id, title: entry.title } });
           break;
@@ -1118,6 +1119,23 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           const { listStatus, total } = await readListStatus(k, id);
           const removed = !listStatus?.status && await isRemovedEntry(k, id);
           sendResponse({ success: true, ...listStatusForPopup(listStatus, removed, k, total || 0) });
+          break;
+        }
+
+        // The same title on AniList (asked separately, so it can't hold up MAL's answer).
+        // there: { id, entry }, null = AniList doesn't have it. part: see pickAnime
+        case 'GET_ANILIST_STATUS': {
+          const { kind, malId, n, part } = message.data || {};
+          const id = parseInt(malId, 10);
+          if (!(id > 0)) throw new Error('Missing MyAnimeList ID');
+          if (!(await aniListClient.getStatus()).connected) {
+            sendResponse({ success: true, connected: false });
+            break;
+          }
+          // Offline or busy is normal: the card says so
+          const answer = await aniListClient.readFor(kind === 'manga' ? 'manga' : 'anime', id, Number(n) || 0, aniListPart(part))
+            .then((there) => ({ there }), (err) => ({ error: err.message }));
+          sendResponse({ success: true, connected: true, ...answer });
           break;
         }
 
@@ -1387,6 +1405,9 @@ async function malHas(kind, id) {
   }
 }
 
+// AniList's second part of a MAL entry, from a message: { id, offset } or null
+const aniListPart = (part) => part?.id > 0 ? { id: Number(part.id), offset: Number(part.offset) || 0 } : null;
+
 async function buildSyncPlan(animeTitle, episodeNumber, duration, malId = null) {
   if (!animeTitle || !(duration > 0)) return { available: false, reason: 'missing data' };
   const token = await malClient.getValidAccessToken();
@@ -1398,7 +1419,7 @@ async function buildSyncPlan(animeTitle, episodeNumber, duration, malId = null) 
     return { available: true, eligible: false, reason: both ? 'no confident match on MyAnimeList or AniList' : 'no confident MyAnimeList match' };
   }
   const matched = aniList ? { malId: null, malTitle: null, aniList: { id: aniList.id, title: aniList.title } }
-    : { malId: anime.id, malTitle: anime.title };
+    : { malId: anime.id, malTitle: anime.title, aniListPart: part ? { id: part.id, offset } : null };
   const site = aniList ? 'AniList' : 'MyAnimeList';
   // Matched, but refused: still tell the popup which entry it matched
   const refuse = (reason) => ({ available: true, eligible: false, ...matched, reason });

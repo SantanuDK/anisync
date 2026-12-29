@@ -542,6 +542,7 @@
             // The entry that was matched (most sites don't name one): the popup's list status button
             matchedMalId: ready && plan.malId ? plan.malId : null,
             aniList: ready && plan.aniList ? plan.aniList : null, // only AniList has it: { id, title }
+            aniListPart: ready && plan.aniListPart ? plan.aniListPart : null, // its second part there: { id, offset }
             reason: ready && !plan.eligible ? plan.reason || null : null,
             shortVersion: ready && plan.eligible ? plan.shortVersion || null : null,
             percentage,

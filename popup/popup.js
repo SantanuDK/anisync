@@ -24,6 +24,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const playbackSite = document.getElementById('playback-site');
   const btnForceSync = document.getElementById('btn-force-sync');
   const matchText = document.getElementById('match-text');
+  const matchSites = document.getElementById('match-sites');
   const shortVersionNote = document.getElementById('short-version-note');
   const btnFixMatch = document.getElementById('btn-fix-match');
   const matchForm = document.getElementById('match-form');
@@ -237,6 +238,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       malTitle: playback.malTitle || null,
       aniList: playback.aniList || null, // only AniList has this anime
       aniListRemoved: !!playback.aniListRemoved,
+      aniListPart: playback.aniListPart || null, // AniList has it in two parts, this is the second: { id, offset }
       duration: playback.duration || 0,
       reason: playback.reason || null,
       shortVersion: playback.shortVersion || null,
@@ -289,14 +291,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     playbackPercentage.title = session.kind === 'manga' ? '' : 'Position in the video · share that actually played (an episode needs 50% played to count)';
     playbackSite.textContent = session.site || (session.kind === 'manga' ? 'Manga Site' : 'Streaming Site');
 
-    // The match line is one line cut off with "…" (MAL titles are often long), so
-    // anything the user must see goes on the note line below it instead
-    matchText.textContent = session.malTitle
-      ? `MAL: ${session.malTitle}`
-      : session.aniList ? `AniList: ${session.aniList.title}`
-      : session.notFound ? `Not found on MyAnimeList${aniList?.connected ? ' or AniList' : ''}`
-      : 'Not matched on MyAnimeList yet';
-    matchText.title = matchText.textContent;
+    renderMatch(session);
 
     const sv = session.kind === 'anime' ? session.shortVersion : null;
     let note = '';
@@ -320,6 +315,74 @@ document.addEventListener('DOMContentLoaded', async () => {
       matchError.classList.add('hidden');
     }
     renderListStatus();
+  }
+
+  // The match line: which sites have it, and its name there. It is one line cut off with "…" (MAL titles
+  // are often long), so anything the user must see goes on the note line below it instead
+  let sitesShown = '';
+  function renderMatch(session) {
+    const found = session.malTitle || session.aniList?.title;
+    matchText.textContent = found
+      || (session.notFound ? `Not found on MyAnimeList${aniList?.connected ? ' or AniList' : ''}` : 'Not matched on MyAnimeList yet');
+    matchText.title = matchText.textContent;
+    const badges = !found ? [] : session.malTitle
+      ? [['mal', 'MAL', 'On MyAnimeList (click to open)', session.listId && `https://myanimelist.net/${session.kind}/${session.listId}`], cardAniListBadge(session)].filter(Boolean)
+      : [['al', 'AniList', 'On AniList (click to open)', `https://anilist.co/${session.kind}/${session.aniList.id}`]];
+    const now = JSON.stringify(badges);
+    if (now === sitesShown) return; // (this runs every few seconds: a label must stay under the mouse)
+    sitesShown = now;
+    matchSites.replaceChildren(...badges.map(b => sourceBadge(...b)));
+  }
+
+  // ---------- The card's title on AniList ----------
+  // People took "MAL" on the card for "not on AniList". Asked after MyAnimeList has answered, so it can't hold that up.
+  // { key, checking } / { key, there: { id, entry } | null } / { key, error }
+  let cardAniList = null;
+  const CARD_RETRY_MS = 30 * 1000;
+
+  async function loadCardAniList(s) {
+    const key = sessionKey(s);
+    if (!aniList?.connected || !key || isAniListId(s.listId)) { cardAniList = null; return; }
+    const mine = cardAniList = { key, checking: true };
+    const res = await within(ASK_MS, () => chrome.runtime.sendMessage({
+      type: 'GET_ANILIST_STATUS',
+      data: { kind: s.kind, malId: s.listId, n: Number(s.number) || 0, part: s.aniListPart }
+    })).catch(() => null);
+    if (cardAniList !== mine) return; // another title, or changed since
+    const now = cardAniList = res?.success && res.connected && !res.error ? { key, there: res.there } : { key, error: res?.error || 'AniList did not answer' };
+    if (now.error) setTimeout(() => { if (cardAniList === now) loadCardAniList(currentSession); }, CARD_RETRY_MS);
+    updateSessionUI();
+  }
+
+  // How AniList's entry differs from MyAnimeList's: '' = it doesn't, null = not known (yet)
+  function cardDifference(session) {
+    const st = listState?.key === sessionKey(session) ? listState : null, c = cardAniList;
+    if (!aniList?.connected || !st || st.loading || st.error || c?.key !== st.key || c.checking || c.error) return null;
+    if (!c.there) return 'missing';
+    if (!c.there.entry) return st.onList ? 'not added' : '';
+    return otherStatus(st, c.there.entry, st.kind) || otherCount(st, c.there.entry, st.kind);
+  }
+
+  // [class, text, tooltip, address] of AniList's label
+  function cardAniListBadge(session) {
+    if (!aniList?.connected || !session.listId || listState?.error) return null;
+    const c = cardAniList?.key === sessionKey(session) ? cardAniList : null;
+    if (c?.error) return ['al faint', "AniList: can't check", c.error];
+    const other = cardDifference(session);
+    if (other === null) return ['al checking', 'AniList', 'Checking AniList…'];
+    if (other === 'missing') return ['al faint', 'Not on AniList', "AniList doesn't have this title, so it's only saved on MyAnimeList"];
+    const open = `https://anilist.co/${session.kind}/${c.there.id}`;
+    if (other === 'not added') return ['al faint', 'AniList: not added', 'Not on your AniList list yet (click to open)', open];
+    return ['al', other ? `AniList: ${other}` : 'AniList', other ? 'AniList has something else than MyAnimeList (click to open)' : 'On AniList too (click to open)', open];
+  }
+
+  // After a change made in the popup. (Like in My List: a new status never lowers AniList's count, − / + sets it)
+  function noteCardAniList(res, counted) {
+    if (!cardAniList || cardAniList.key !== listState?.key) return;
+    const { there, checking } = cardAniList;
+    if (checking || !there || !res.anilist?.ok || currentSession?.aniListPart) { loadCardAniList(currentSession); return; }
+    const was = there.entry?.progress || 0, now = res.progress ?? was;
+    cardAniList = { key: listState.key, there: { id: there.id, entry: res.onList ? { status: res.status, repeating: !!res.repeating, progress: counted ? now : Math.max(was, now) } : null } };
   }
 
   // ---------- Your status on MyAnimeList (button on the Current Session card) ----------
@@ -361,7 +424,12 @@ document.addEventListener('DOMContentLoaded', async () => {
       loadListStatus(currentSession);
     }
     const st = listState;
-    btnListStatus.title = `Your status on ${isAniListId(st.malId) ? 'AniList' : 'MyAnimeList'}`;
+    // (AniList was connected while the popup is open, or the card shows another title)
+    if (aniList?.connected && !st.loading && !st.error && !isAniListId(st.malId) && cardAniList?.key !== st.key) {
+      loadCardAniList(currentSession);
+      renderMatch(currentSession);
+    }
+    btnListStatus.title = `Your status on ${isAniListId(st.malId) ? 'AniList' : cardDifference(currentSession) === '' ? 'MyAnimeList and AniList' : 'MyAnimeList'}`;
     btnListStatus.disabled = !!(st.loading || st.busy);
     btnListStatus.classList.toggle('not-on-list', !st.loading && !st.error && !st.onList);
     listStatusText.textContent = st.loading ? 'Checking…'
@@ -382,6 +450,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (listState.key !== key) return;
       listState = { ...base, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed,
         progress: res.progress ?? 0, total: res.total ?? 0 };
+      loadCardAniList(s);
     } catch (err) {
       if (listState.key !== key) return;
       listState = { ...base, error: err.message || 'Could not read your list' };
@@ -538,6 +607,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (listState.key !== key) return;
       listState = { key, kind: st.kind, malId: st.malId, onList: res.onList, status: res.status, repeating: res.repeating, removed: res.removed,
         progress: res.progress ?? st.progress ?? 0, total: res.total || st.total || 0 };
+      noteCardAniList(res, false);
       done(res);
       noteAniList(sessionToast, res);
     } catch (err) {
@@ -623,11 +693,12 @@ document.addEventListener('DOMContentLoaded', async () => {
     const value = document.createElement('button');
     value.type = 'button';
     value.className = 'step-value';
-    value.title = `${entry.kind === 'manga' ? 'Chapters read' : 'Episodes watched'} on ${isAniListId(entry.id) ? 'AniList' : 'MyAnimeList'} (click to type a number)`;
 
     const render = () => {
       const off = !!entry.disabled;
-      value.textContent = `${prefix} ${entry.progress} / ${entry.total > 0 ? entry.total : '?'}`;
+      const unitNow = typeof prefix === 'function' ? prefix() : prefix;
+      value.title = `${entry.kind === 'manga' ? 'Chapters read' : 'Episodes watched'}${isAniListId(entry.id) ? ' on AniList' : unitNow === 'MAL' ? ' on MyAnimeList' : ''} (click to type a number)`;
+      value.textContent = `${unitNow} ${entry.progress} / ${entry.total > 0 ? entry.total : '?'}`;
       minus.disabled = off || entry.progress <= 0;
       plus.disabled = off || (entry.total > 0 && entry.progress >= entry.total);
       value.disabled = off;
@@ -787,6 +858,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!listState || listState.key !== `${kind}:${id}` || !res.onList) return;
     listState = { ...listState, onList: true, status: res.status, repeating: res.repeating, removed: false,
       progress: res.progress ?? listState.progress, total: res.total || listState.total };
+    noteCardAniList(res, true);
     renderListStatus();
   }
 
@@ -820,7 +892,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!sessionEntry || sessionEntry.key !== st.key) {
       sessionEntry = { key: st.key, kind: st.kind, id: st.malId, progress: st.progress || 0, saved: st.progress || 0, total: st.total || 0 };
       sessionProgressBox.innerHTML = '';
-      sessionProgressBox.appendChild(buildStepper(sessionEntry, sessionHooks, !isAniListId(st.malId) ? 'MAL' : st.kind === 'manga' ? 'CH' : 'EP'));
+      // "MAL 9 / 24" = this is MyAnimeList's count alone: AniList isn't connected, or has another one
+      const unit = st.kind === 'manga' ? 'CH' : 'EP', only = isAniListId(st.malId);
+      sessionProgressBox.appendChild(buildStepper(sessionEntry, sessionHooks, () =>
+        only || (cardAniList?.key === st.key && (cardAniList.checking || cardDifference(currentSession) === '')) ? unit : 'MAL'));
     } else if (!sessionEntry.saving && !sessionEntry.timer && !sessionEntry.editing) {
       // Nothing waiting here: follow MAL's count (it changes when an episode auto-syncs)
       sessionEntry.progress = sessionEntry.saved = st.progress || 0;
@@ -1146,20 +1221,25 @@ document.addEventListener('DOMContentLoaded', async () => {
   // as just the arrow: My List's filter), canAdd (search results: titles that aren't on
   // the list get "+ Add"), onChange() (after a new status, Remove or Undo) }
 
-  // Which list(s) a title is on: small MAL / AniList labels that open its page there
-  function buildSourceBadges(item, ctx) {
-    const box = document.createElement('span');
-    box.className = 'ml-sources';
-    const add = (cls, text, site, href) => {
-      const a = document.createElement('a');
-      a.className = `src-badge ${cls}`;
-      a.textContent = text;
+  // A small MAL / AniList label that opens the title's page there (without an address: only a label)
+  function sourceBadge(cls, text, title, href) {
+    const a = document.createElement('a');
+    a.className = `src-badge ${cls}`;
+    a.textContent = text;
+    a.title = title;
+    if (href) {
       a.href = href;
       a.target = '_blank';
       a.rel = 'noopener';
-      a.title = `On your ${site} list (click to open)`;
-      box.appendChild(a);
-    };
+    }
+    return a;
+  }
+
+  // Which list(s) a title is on
+  function buildSourceBadges(item, ctx) {
+    const box = document.createElement('span');
+    box.className = 'ml-sources';
+    const add = (cls, text, site, href) => box.appendChild(sourceBadge(cls, text, `On your ${site} list (click to open)`, href));
     // Another status or count there than in this row: said on the badge ("MAL: Watching")
     const named = (name, there) => {
       const other = otherStatus(item, there, ctx.kind) || otherCount(item, there, ctx.kind);
@@ -1170,6 +1250,42 @@ document.addEventListener('DOMContentLoaded', async () => {
     if (!own) add('mal', named('MAL', item.mal), 'MyAnimeList', `https://myanimelist.net/${ctx.kind}/${item.id}`);
     if (there) add('al', own ? 'AniList' : named('AniList', there), 'AniList', `https://anilist.co/${ctx.kind}/${there.id}`);
     return box;
+  }
+
+  // Copies a title's name
+  const COPY_ICON = 'M16 1H4a2 2 0 0 0-2 2v14h2V3h12V1Zm3 4H8a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2Zm0 16H8V7h11v14Z';
+  const DONE_ICON = 'M9 16.17 4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z';
+  function buildCopyButton(name) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ml-copy';
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    const icon = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    svg.append(icon);
+    b.append(svg);
+    const show = (copied) => {
+      icon.setAttribute('d', copied ? DONE_ICON : COPY_ICON);
+      b.classList.toggle('copied', copied);
+      b.title = copied ? 'Copied' : 'Copy the name';
+      b.setAttribute('aria-label', copied ? `Copied ${name}` : `Copy the name ${name}`);
+    };
+    show(false);
+    let timer = null;
+    b.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(name);
+      } catch (err) {
+        console.warn('Could not copy:', err);
+        myListToast.show("Your browser didn't let AniSync copy the name.", { error: true });
+        return;
+      }
+      show(true);
+      clearTimeout(timer);
+      timer = setTimeout(() => show(false), 1500);
+    });
+    return b;
   }
 
   function buildTitleRow(item, ctx) {
@@ -1220,7 +1336,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       meta.classList.add('has-source');
       meta.appendChild(buildSourceBadges(item, ctx));
     }
-    info.append(title, meta);
+    const name = document.createElement('div');
+    name.className = 'ml-name';
+    name.append(title, buildCopyButton(item.title));
+    info.append(name, meta);
     // Progress bar only when the total is known (airing shows often have none yet)
     item.barFill = null;
     if (ctx.showProgress && item.total > 0) {
@@ -1959,9 +2078,10 @@ document.addEventListener('DOMContentLoaded', async () => {
   // a: the background's answer ({ configured, connected, expired, user, loginPending, waiting })
   function renderAniList(a) {
     aniList = a || null;
+    if (!aniList?.connected) cardAniList = null; // (another account may be connected next)
     renderAccounts();
     renderSource();
-    if (currentSession?.notFound) updateSessionUI(); // names the lists that were searched
+    if (currentSession) updateSessionUI(); // names the lists that were searched, or have the title
     if (!a?.configured) return;
     const known = a.connected || a.expired;
     const picture = known ? a.user?.picture : null;
@@ -2149,8 +2269,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         session.malTitle = res.entry.title;
         session.aniList = null;
         session.aniListRemoved = false;
-        matchText.textContent = `MAL: ${res.entry.title}`;
-        matchText.title = matchText.textContent;
+        session.aniListPart = null;
+        renderMatch(session);
         renderListStatus();
       } else {
         showMatchError(res?.error || 'Could not save the match.');

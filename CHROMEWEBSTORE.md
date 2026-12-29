@@ -23,7 +23,7 @@ Key Features:
 - AniList Too (Optional): Connect AniList and every change is repeated there. Copy the list you already have from one site to the other; MyAnimeList stays the main list.
 - Start and Finish Dates: Filled in when you watch episode 1 and the last one; dates you already have are never changed.
 - Manga Chapters: Tracked on reader sites you enable.
-- My List: See every list of your MyAnimeList and AniList in the popup, and change the status of any title or remove it.
+- My List: See every list of your MyAnimeList and AniList in the popup, change the status of any title or remove it, and copy its name.
 - Works on Official Services: Crunchyroll, YouTube, Netflix, HIDIVE, Bilibili, RetroCrush and Hulu out of the box; other sites only when you enable them.
 
 How to Use:
