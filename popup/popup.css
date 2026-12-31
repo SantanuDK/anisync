@@ -2377,6 +2377,20 @@ label.setting-row {
   overflow-wrap: anywhere;
 }
 
+/* Titles the other site doesn't have */
+.copy-more {
+  margin-top: 4px;
+  padding: 3px 0;
+}
+
+.copy-names {
+  margin: 2px 0 0;
+  padding: 0 0 0 14px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
 .route .btn:disabled {
   opacity: 0.45;
   cursor: default;

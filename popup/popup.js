@@ -301,7 +301,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     } else if (session.reason) {
       note = `Not syncing: ${session.reason}.`;
     } else if (session.aniList) {
-      note = `MyAnimeList doesn't have this ${session.kind}, so it's saved on AniList only.`;
+      const has = session.aniList.onMal; // (what MyAnimeList does have of a manga)
+      note = `${has === 'novel' ? 'MyAnimeList seems to have only the novel of this'
+        : has > 0 ? `MyAnimeList has only ${has} chapters of this`
+        : `MyAnimeList doesn't have this ${session.kind}`}, so it's saved on AniList only.`;
     } else if (sv) {
       const min = (s) => { const m = s / 60; return `${m < 10 ? Math.round(m * 10) / 10 : Math.round(m)} min`; };
       note = `This site's version is ${min(sv.videoSeconds)}, MyAnimeList's is ${min(sv.malSeconds)}: ` +
@@ -1893,7 +1896,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   // line under the accounts and a row in Settings. The other way (malCopy) is only in Settings: it
   // says how many titles it would add, and adds them after another click.
 
-  const COPY_RUNNING = ['comparing', 'copying'];
+  const COPY_RUNNING = ['comparing', 'looking', 'copying'];
   const COPY_ABOUT = 'Adds every title AniList is missing, with its status, count, score and dates. ' +
     'Nothing there is lowered or removed. New titles also show in your AniList activity.';
   const MAL_COPY_ABOUT = 'Adds every title MyAnimeList is missing, with its status, count, score and dates. ' +
@@ -1953,10 +1956,34 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     el('copy-group').classList.toggle('hidden', !both);
     renderRoute('copy-setting', c, running);
-    const names = c?.notThere?.length > 1 && !running ? ` Not there: ${c.notThere.map(t => t.title).join(', ')}.` : '';
-    el('copy-setting-text').textContent = text && c.state !== 'offer' ? text + names : COPY_ABOUT;
+    const result = text && c.state !== 'offer';
+    el('copy-setting-text').textContent = result ? text : COPY_ABOUT;
+    renderNames('copy', result && c.state === 'done' && c.notThere?.length > 1 ? c.notThere.map(t => t.title) : []);
     el('btn-copy-setting').textContent = running ? 'Stop' : 'Copy now';
     renderMalCopy(both, running);
+  }
+
+  // All the titles the other site doesn't have, on a click: there can be hundreds, and a phone has no
+  // mouse to point with
+  function renderNames(id, names) {
+    const more = el(`btn-${id}-names`);
+    const list = el(`${id}-names`);
+    if (!names.length) more.setAttribute('aria-expanded', 'false');
+    const open = more.getAttribute('aria-expanded') === 'true';
+    more.classList.toggle('hidden', !names.length);
+    more.textContent = open ? 'Hide the names' : `Show all ${names.length}`;
+    list.classList.toggle('hidden', !open);
+    list.replaceChildren(...(open ? names : []).map((name) => {
+      const li = document.createElement('li');
+      li.textContent = name;
+      return li;
+    }));
+  }
+  for (const id of ['copy', 'mal-copy']) {
+    el(`btn-${id}-names`).addEventListener('click', (e) => {
+      e.currentTarget.setAttribute('aria-expanded', String(e.currentTarget.getAttribute('aria-expanded') !== 'true'));
+      renderCopy();
+    });
   }
 
   // The line between the two sites fills up while titles go over
@@ -1975,6 +2002,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     switch (c.state) {
       case 'comparing':
         return why ? `${why}. Trying again soon…` : 'Comparing your lists…';
+      case 'looking': // (AniList has no MyAnimeList number for these)
+        return why ? `${why}. Trying again soon…` : `Searching MyAnimeList for ${countTitles(c.look)} by name: ${c.looked} done. ` +
+          `About ${Math.max(1, Math.ceil((c.look - c.looked) / 16))} min left, you can close this.`;
       case 'ready':
         return `${countTitles(c.total)} on AniList ${c.total === 1 ? 'isn\'t' : 'aren\'t'} on MyAnimeList yet. Adding ${c.total === 1 ? 'it' : 'them'} takes about ${minutes} min.` + lacking;
       case 'copying':
@@ -2003,8 +2033,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     const running = COPY_RUNNING.includes(c?.state);
     renderRoute('mal-copy-setting', c, running);
     el('mal-copy-text').textContent = c ? malCopyText(c) : MAL_COPY_ABOUT;
-    el('mal-copy-text').title = c?.notThere?.length > 3 ? `Not on MyAnimeList: ${c.notThere.join(', ')}` : '';
-    el('mal-copy-text').setAttribute('aria-live', c?.state === 'copying' ? 'off' : 'polite'); // not every single title
+    renderNames('mal-copy', ['ready', 'done'].includes(c?.state) && c.notThere?.length > 3 ? c.notThere : []);
+    el('mal-copy-text').setAttribute('aria-live', ['looking', 'copying'].includes(c?.state) ? 'off' : 'polite'); // not every single title
     el('btn-mal-copy').textContent = running ? 'Stop'
       : { ready: `Add ${countTitles(c?.total)}`, stopped: 'Continue', failed: 'Try again' }[c?.state] || 'Copy now';
     el('btn-mal-copy').classList.toggle('btn-primary', c?.state === 'ready');

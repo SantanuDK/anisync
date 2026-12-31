@@ -43,6 +43,7 @@ class MalClient {
     this._loginPromise = null;
     this._handledCodes = new Set();
     this._statuses = {}; // { anime | manga: { token, at, list } }, see getListStatuses
+    this.asked = 0; // requests made with _read
   }
 
   _buildAuthUrl(codeVerifier) {
@@ -535,9 +536,14 @@ class MalClient {
     });
     if (!res.ok) throw new Error(`Failed to fetch anime info: ${res.status}`);
 
-    const data = await res.json();
+    const info = this._animeInfo(await res.json());
+    await chrome.storage.local.set({ [key]: { info, cachedAt: Date.now() } });
+    return info;
+  }
+
+  _animeInfo(data) {
     const alts = data.alternative_titles || {};
-    const info = {
+    return {
       title: data.title || '',
       // Every name MAL knows the show by (romaji, English, Japanese, synonyms)
       names: [data.title, alts.en, alts.ja, ...(alts.synonyms || [])].filter(Boolean),
@@ -547,8 +553,6 @@ class MalClient {
       avgDuration: data.average_episode_duration || 0,
       year: parseInt(data.start_date, 10) || null
     };
-    await chrome.storage.local.set({ [key]: { info, cachedAt: Date.now() } });
-    return info;
   }
 
   // Same shape as searchAnime(), but from an exact MAL ID (e.g. read from the page)
@@ -613,6 +617,7 @@ class MalClient {
 
   // One request (for the popup's lists, and for copying) that gives up when no answer comes: { res, data }
   async _read(path, token, { method = 'GET', body } = {}) {
+    this.asked++;
     const abort = new AbortController();
     const timer = setTimeout(() => abort.abort(), MAL_READ_MS);
     try {
@@ -792,8 +797,8 @@ class MalClient {
   async getMangaInfo(mangaId) {
     const key = `${MANGA_INFO_PREFIX}${mangaId}`;
     const cached = (await chrome.storage.local.get(key))[key];
-    // (year: not in what versions before 1.7.3 remembered)
-    if (cached && cached.info?.title && cached.info.year !== undefined && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
+    // (original: not in what versions before 1.9.9 remembered)
+    if (cached && cached.info?.title && cached.info.original !== undefined && Date.now() - cached.cachedAt < SEARCH_CACHE_TTL_MS) {
       return cached.info;
     }
 
@@ -805,19 +810,38 @@ class MalClient {
     });
     if (!res.ok) throw new Error(`Failed to fetch manga info: ${res.status}`);
 
-    const data = await res.json();
+    const info = this._mangaInfo(await res.json());
+    await chrome.storage.local.set({ [key]: { info, cachedAt: Date.now() } });
+    return info;
+  }
+
+  _mangaInfo(data) {
     const alts = data.alternative_titles || {};
-    const info = {
+    return {
       title: data.title || '',
       names: [data.title, alts.en, alts.ja, ...(alts.synonyms || [])].filter(Boolean),
+      original: alts.ja || '', // in its own language, also for Korean and Chinese ones
       mainPicture: data.main_picture || null,
       numChapters: data.num_chapters || 0,
       numVolumes: data.num_volumes || 0,
       mediaType: data.media_type || 'unknown',
       year: parseInt(data.start_date, 10) || null
     };
-    await chrome.storage.local.set({ [key]: { info, cachedAt: Date.now() } });
-    return info;
+  }
+
+  // Everything MAL finds for a name: [{ id, original, ...what getAnimeInfo() / getMangaInfo() has }]
+  async searchEntries(kind, name) {
+    const token = await this.getValidAccessToken();
+    if (!token) throw new Error('Not authenticated');
+    const [query] = this._queryVariants(this.normalizeTitle(name));
+    if (!query) return []; // (MAL refuses names of one or two letters)
+    const manga = kind === 'manga';
+    const fields = `alternative_titles,media_type,start_date,${manga ? 'num_chapters' : 'num_episodes,average_episode_duration'}`;
+    const { res, data } = await this._read(`/${manga ? 'manga' : 'anime'}?q=${encodeURIComponent(query)}&limit=10&nsfw=true&fields=${fields}`, token);
+    if (res.status === 400) return [];
+    if (!res.ok) throw new Error(`${manga ? 'Manga' : 'Anime'} search failed: ${res.status}`);
+    return (data.data || []).filter(({ node }) => node?.id > 0)
+      .map(({ node }) => ({ id: node.id, original: node.alternative_titles?.ja || '', ...(manga ? this._mangaInfo(node) : this._animeInfo(node)) }));
   }
 
   async getMangaById(mangaId) {

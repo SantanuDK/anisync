@@ -1,6 +1,6 @@
 # AniSync Privacy Policy
 
-Last updated: 29 December 2026
+Last updated: 1 January 2027
 
 AniSync is a browser extension that keeps your anime and manga lists up to date while you watch and read. The developer runs no server for it and receives none of your data. There are no ads, analytics or trackers.
 
@@ -14,7 +14,7 @@ AniSync is a browser extension that keeps your anime and manga lists up to date 
 
 | Service | What is sent | Why |
 |---|---|---|
-| MyAnimeList | Titles of what you watch, read or search for; your progress, status and start / finish dates; your login token. Only if you start **AniList to MyAnimeList** in Settings and confirm: the titles on your AniList that MyAnimeList is missing, with their status, episode / chapter count, score, dates and rewatches | To find the right title and update your list |
+| MyAnimeList | Titles of what you watch, read or search for (with AniList connected, also the other names AniList has for them); your progress, status and start / finish dates; your login token. Only if you start **AniList to MyAnimeList** in Settings: the names of titles on your AniList that have no MyAnimeList ID, to look for them there. Only if you then confirm: the titles on your AniList that MyAnimeList is missing, with their status, episode / chapter count, score, dates and rewatches | To find the right title and update your list |
 | AniList (only if you connect it) | The same kind of changes; the MyAnimeList ID of the title you are watching or reading, to show what your AniList has for it; names of anime and manga that MyAnimeList has no sure match for, or that cannot be found by MyAnimeList ID; your login token. Only if you press **Copy list**: every title on your MyAnimeList, with its status, episode / chapter count, score, dates and rewatches | To keep your AniList up to date, and to find the right title |
 | AniSkip (can be turned off in Settings) | The anime's MyAnimeList ID, the episode number and the video length; no account information | To find where the ending starts |
 

@@ -6,21 +6,26 @@
 //
 // Only when the user asks for it (popup → Settings), and in two steps, because hundreds of titles on
 // the main list can't be taken back at once: first it counts what is missing ("ready"), then the
-// user says yes. Titles go by MAL ID, never by name; one AniList has without it is only named.
+// user says yes. Titles go by MAL ID. One that AniList has without it is searched for (findOnMal) before
+// it is named as not there: MyAnimeList can have it under another name.
 //
 // Its state is in storage (MAL_COPY_KEY), for the popup and to go on after a break:
 //   { state, userId, startedAt, comparedAt, total, next, done, perMinute, problem, notThere, failed, ... }
 //   comparing                 looking for what is missing, then
+//   looking                   searching for the ones without a MAL ID: `looked` of `look`, found = their
+//                             MAL IDs. Then comparing once more, and
 //   ready                     total = how many titles, waiting for the user's yes
 //   copying                   at work: title `next` of `total`; problem = why it is waiting
 //   done, stopped, failed     done = titles added, notThere = titles MyAnimeList doesn't have
 
 const MAL_COPY_KEY = 'mal_copy';
 const MAL_COPY_ITEMS_KEY = 'mal_copy_items'; // the titles it goes through
+const MAL_COPY_LOOK_KEY = 'mal_copy_look';   // the ones it searches for first
 const MAL_COPY_ALARM = 'MAL_COPY';           // goes on if the browser stopped the background
-const MAL_COPY_RUNNING = ['comparing', 'copying'];
+const MAL_COPY_RUNNING = ['comparing', 'looking', 'copying'];
 const MAL_COPY_FRESH_MS = 5 * 60 * 1000;     // longer ago: compare again, AniList may have changed
 const MAL_COPY_REQUEST_MS = 1000;            // MAL doesn't publish its limit: one request a second
+const MAL_COPY_ANILIST_REQUESTS = 3;         // AniList allows fewer: one request there counts as this many
 
 // retry: worth trying again later. notFound: MyAnimeList doesn't have this title. stop: no use in going
 // on with the next title either. None of them: MyAnimeList refused just this one
@@ -93,12 +98,12 @@ class MalCopy {
     return this._enqueue(async () => {
       const copy = await this._get(MAL_COPY_KEY);
       if (copy?.state === 'copying') await chrome.storage.local.set({ [MAL_COPY_KEY]: { ...copy, state: 'stopped', problem: null, finishedAt: Date.now() } });
-      else if (['comparing', 'ready'].includes(copy?.state)) await this._clear();
+      else if (['comparing', 'looking', 'ready'].includes(copy?.state)) await this._clear();
     });
   }
 
   _clear() {
-    return chrome.storage.local.remove([MAL_COPY_KEY, MAL_COPY_ITEMS_KEY]);
+    return chrome.storage.local.remove([MAL_COPY_KEY, MAL_COPY_ITEMS_KEY, MAL_COPY_LOOK_KEY]);
   }
 
   // One of the accounts was disconnected: at once, not after the title being added (_set)
@@ -154,18 +159,19 @@ class MalCopy {
   async _set(copy, change) {
     const mine = (await this._get(MAL_COPY_KEY))?.startedAt === copy.startedAt;
     if (mine) await chrome.storage.local.set({ [MAL_COPY_KEY]: { ...copy, ...change } });
-    if (!mine || change.state === 'done') await chrome.storage.local.remove(MAL_COPY_ITEMS_KEY);
+    if (!mine || change.state === 'done') await chrome.storage.local.remove([MAL_COPY_ITEMS_KEY, MAL_COPY_LOOK_KEY]);
     return mine;
   }
 
-  // One step: compare the lists, or add one title. Returns the pause before the next one, null = nothing
-  // to do (now)
+  // One step: compare the lists, search for one title, or add one. Returns the pause before the next one,
+  // null = nothing to do (now)
   async _step() {
     const copy = await this._get(MAL_COPY_KEY);
     if (!MAL_COPY_RUNNING.includes(copy?.state)) return null;
     try {
       const compare = copy.state === 'comparing' || !(Date.now() - copy.comparedAt < MAL_COPY_FRESH_MS);
-      const { requests = 1, ...change } = compare ? await this._compare(copy) : await this._next(copy);
+      const { requests = 1, ...change } = copy.state === 'looking' ? await this._look(copy)
+        : compare ? await this._compare(copy) : await this._next(copy);
       if (!(await this._set(copy, { ...change, problem: null, tries: 0 }))) return null;
       const now = { ...copy, ...change };
       if (MAL_COPY_RUNNING.includes(now.state)) return this._pause(requests);
@@ -191,6 +197,53 @@ class MalCopy {
     return !!entry && !(changedAt > entry.removedAt);
   }
 
+  // AniList couldn't be asked. Its login ended: the user has to do something about it, no use in trying again
+  _fromAniList(err) {
+    const retry = err.retry && !/connect anilist/i.test(err.message);
+    return new MalCopyError(err.message, { retry, stop: !retry });
+  }
+
+  // One title that AniList has without a MAL ID: does MyAnimeList have it after all? (One per step, because
+  // it takes up to four requests)
+  async _look(copy) {
+    const { kind, id, ...there } = (await this._get(MAL_COPY_LOOK_KEY) || [])[copy.looked] || {};
+    if (!id) return { state: 'comparing', requests: 0 }; // that was the last one
+    const [mal, al] = [malClient.asked, aniListClient._asked];
+    const where = await this._findTitle(kind, { id, ...there });
+    return {
+      looked: copy.looked + 1, found: { ...copy.found, [`${kind}:al${id}`]: where },
+      requests: malClient.asked - mal + MAL_COPY_ANILIST_REQUESTS * (aniListClient._asked - al)
+    };
+  }
+
+  // { id } on MyAnimeList, null = it isn't there. With offset: it is the second part of that entry, whose
+  // episodes are counted on from there ("The Final Chapters": 1 + 1 on AniList, 2 on MyAnimeList)
+  async _findTitle(kind, there) {
+    try {
+      const parts = kind === 'anime' && there.total > 0 ? await aniListClient.parts(there.id) : { before: [] };
+      for (const before of parts.before.filter(p => p.malId)) {
+        malClient.asked++;
+        const whole = await malHas('anime', before.malId);
+        if (whole?.num_episodes === before.total + there.total) return { id: before.malId, offset: before.total };
+      }
+      const id = await findOnMal(kind, there);
+      if (!id) return null;
+      await aniListClient.link(kind, id, there.id); // from now on AniSync knows that they are the same
+      return { id };
+    } catch (err) {
+      if (err instanceof AniListError) {
+        if (err.notFound) return null;
+        throw this._fromAniList(err);
+      }
+      if (/authenticated/i.test(err.message)) throw new MalCopyError('Log in to MyAnimeList first', { stop: true });
+      const status = Number(/\b(\d{3})$/.exec(err.message)?.[1]) || 0;
+      if (status === 401) throw new MalCopyError('MyAnimeList no longer accepts this login. Log in again', { stop: true });
+      if (status && status !== 403 && status !== 429 && status < 500) return null; // it can't search for this one
+      throw new MalCopyError(status ? `MyAnimeList is busy right now (${status})`
+        : /MyAnimeList/.test(err.message) ? err.message : 'Could not reach MyAnimeList', { retry: true });
+    }
+  }
+
   // What AniList has and MyAnimeList doesn't. Titles that had their turn aren't tried twice
   async _compare(copy) {
     const over = (await this._get(MAL_COPY_ITEMS_KEY) || []).slice(0, copy.next);
@@ -202,30 +255,40 @@ class MalCopy {
 
     const missing = [];
     const notThere = [];
+    const unknown = []; // no MAL ID, and not searched for yet
     for (const kind of ['anime', 'manga']) {
-      const theirs = await aniListClient.getList(kind).catch((err) => {
-        // (the user has to do something about a login: no use in trying again)
-        throw new MalCopyError(err.message, { retry: err.retry && !/connect anilist/i.test(err.message) });
-      });
+      const theirs = await aniListClient.getList(kind).catch((err) => { throw this._fromAniList(err); });
       const mine = await malClient.getListStatuses(kind).catch((err) => {
         const login = /authenticated/i.test(err.message);
         throw new MalCopyError(login ? 'Log in to MyAnimeList first' : err.message, { retry: !login });
       });
+      const withId = new Set(theirs.map(e => e.malId));
       for (const e of theirs) {
-        const key = `${kind}:${e.malId}`;
-        if (!e.malId) {
-          notThere.push(e.title);
+        const own = `${kind}:al${e.id}`;
+        const { id, offset = 0 } = (e.malId ? { id: e.malId } : copy.found?.[own]) || {};
+        if (!id) {
+          if (waiting[own]?.job?.type === 'remove') continue;
+          if (copy.found?.[own] === null) notThere.push(e.title);
+          else unknown.push({ kind, id: e.id, total: e.total, ...e.about });
           continue;
         }
-        if (mine.has(e.malId) || had.has(key) || waiting[key]?.job?.type === 'remove' || this._wasRemoved(removed, kind, e.malId, e.updatedAt)) continue;
+        const key = `${kind}:${id}`;
+        if (offset && withId.has(id)) continue; // (goes along with the first part, see _add)
+        if (mine.has(id) || had.has(key) || waiting[key]?.job?.type === 'remove' || this._wasRemoved(removed, kind, id, e.updatedAt)) continue;
         had.add(key);
         const again = e.entry.status === 'REPEATING'; // on MyAnimeList: Completed, with "rewatching" ticked
         missing.push({
-          kind, id: e.malId, title: e.title, status: again ? 'completed' : e.status, again, n: e.progress,
+          kind, id, al: e.id, own: e.total && offset + e.total, title: e.title,
+          status: again ? 'completed' : e.status, again, n: e.progress && offset + e.progress,
           score: Math.min(10, Math.round(e.score)), repeats: e.entry.repeat,
           start: this._date(e.entry.startedAt), finish: this._date(e.entry.completedAt), changedAt: e.updatedAt
         });
       }
+    }
+    // (put on AniList while titles are being added already: the next time)
+    if (unknown.length && copy.state === 'comparing') {
+      await chrome.storage.local.set({ [MAL_COPY_LOOK_KEY]: unknown });
+      return { state: 'looking', look: unknown.length, looked: 0 };
     }
     // The last one changed goes last, so it is on top of My List again
     missing.sort((a, b) => a.changedAt - b.changedAt);
@@ -264,6 +327,20 @@ class MalCopy {
     }
   }
 
+  // AniList has two parts where MyAnimeList has one entry, and the first one is finished: what the user has
+  // seen of the second. null = it isn't like that
+  async _secondPart(item, total) {
+    const { after } = await aniListClient.parts(item.al).catch((err) => {
+      if (err.notFound) return { after: [] };
+      throw this._fromAniList(err);
+    });
+    const part = after.find(p => !p.malId && item.own + p.total === total);
+    if (!part) return null;
+    const { status, progress = 0, completedAt } = part.entry || {};
+    if (['COMPLETED', 'REPEATING'].includes(status)) return { status: 'completed', again: item.again, n: total, finish: this._date(completedAt) };
+    return { status: ['PAUSED', 'DROPPED'].includes(status) ? malStatusOf('anime', status) : 'watching', again: false, n: item.own + progress, finish: null };
+  }
+
   async _add(item, items) {
     const { kind, id } = item;
     const manga = kind === 'manga';
@@ -271,32 +348,38 @@ class MalCopy {
     const of = manga ? 'num_chapters' : 'num_episodes';
     const now = await this._ask(`/${kind}/${id}?fields=${of},my_list_status`);
     const total = now[of] || 0;
-    // MyAnimeList has its own number of episodes, and doesn't fill it in for Completed
-    const n = item.status === 'completed' ? total || item.n : total > 0 ? Math.min(item.n, total) : item.n;
-
     const there = now.my_list_status;
-    // On the list by now: the user added it meanwhile. Or it was the copy, and the answer got lost
-    if (there?.status && !(item.sent && there.status === item.status && (there[count] || 0) === n)) return { added: false, requests: 1 };
+    if (there?.status && !item.sent) return { added: false, requests: 1 }; // the user added it meanwhile
+
+    const longer = !manga && item.status === 'completed' && item.own > 0 && total > item.own;
+    const both = longer ? await this._secondPart(item, total) : null;
+    const { status, again, finish } = both || item;
+    const extra = longer ? MAL_COPY_ANILIST_REQUESTS : 0;
+    // MyAnimeList has its own number of episodes, and doesn't fill it in for Completed
+    const n = both ? both.n : status === 'completed' ? total || item.n : total > 0 ? Math.min(item.n, total) : item.n;
+
+    // It was the copy, and the answer got lost. Or not: then the user added it
+    if (there?.status && !(there.status === status && (there[count] || 0) === n)) return { added: false, requests: 1 + extra };
     if (!there?.status) {
-      if (this._wasRemoved(await getRemovedEntries(), kind, id, item.changedAt)) return { added: false, requests: 1 };
+      if (this._wasRemoved(await getRemovedEntries(), kind, id, item.changedAt)) return { added: false, requests: 1 + extra };
       item.sent = true;
       await chrome.storage.local.set({ [MAL_COPY_ITEMS_KEY]: items });
-      const fields = { status: item.status, [manga ? 'num_chapters_read' : 'num_watched_episodes']: n };
+      const fields = { status, [manga ? 'num_chapters_read' : 'num_watched_episodes']: n };
       if (item.score > 0) fields.score = item.score;
       if (item.repeats > 0) fields[manga ? 'num_times_reread' : 'num_times_rewatched'] = item.repeats;
-      if (item.again) fields[manga ? 'is_rereading' : 'is_rewatching'] = true;
+      if (again) fields[manga ? 'is_rereading' : 'is_rewatching'] = true;
       await this._ask(`/${kind}/${id}/my_list_status`, fields);
       await forgetRemovedEntry(kind, id);
     }
 
     const dates = {};
     if (item.start && !there?.start_date) dates.start_date = item.start;
-    if (item.finish && !there?.finish_date) dates.finish_date = item.finish;
-    if (!Object.keys(dates).length) return { added: true, requests: 2 };
+    if (finish && !there?.finish_date) dates.finish_date = finish;
+    if (!Object.keys(dates).length) return { added: true, requests: 2 + extra };
     // A request of its own, like everywhere else: a refused date must not cost the title
     await this._ask(`/${kind}/${id}/my_list_status`, dates)
       .catch((err) => console.warn('[AniSync] MAL did not take the dates:', err.message));
-    return { added: true, requests: 3 };
+    return { added: true, requests: 3 + extra };
   }
 
   // One request to MyAnimeList. fields = change the list entry

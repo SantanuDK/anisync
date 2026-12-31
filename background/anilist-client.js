@@ -100,13 +100,13 @@ const ANILIST_SAVE = `mutation ($mediaId: Int, $status: MediaListStatus, $progre
 }`;
 
 const ANILIST_SEARCH = `query ($search: String, $type: MediaType) { Page(perPage: 15) { media(search: $search, type: $type) {
-  id idMal format status episodes chapters duration startDate { year } title { romaji english native } synonyms coverImage { medium }
+  id idMal format status episodes chapters duration popularity startDate { year } title { romaji english native } synonyms coverImage { medium }
   relations { edges { relationType node { idMal episodes } } } } } }`;
 
 const ANILIST_LIST = `query ($userId: Int, $type: MediaType) {
   MediaListCollection(userId: $userId, type: $type, forceSingleCompletedList: true) { lists { entries {
     status progress repeat score(format: POINT_10) updatedAt startedAt { year month day } completedAt { year month day }
-    media { id idMal episodes chapters title { romaji english native } coverImage { medium } } } } } }`;
+    media { id idMal format episodes chapters duration startDate { year } title { romaji english native } coverImage { medium } } } } } }`;
 const ANILIST_LIST_TTL_MS = 60 * 1000;
 // Copying the whole list changes it every few seconds. My List may be this far behind meanwhile: loading
 // it again for every status the user looks at would go over AniList's limit
@@ -115,6 +115,10 @@ const ANILIST_LIST_TTL_COPYING_MS = 20 * 1000;
 // AniList's IDs for up to 50 MAL IDs at once
 const ANILIST_IDS = `query ($ids: [Int], $type: MediaType) { Page(perPage: 50) { media(idMal_in: $ids, type: $type) {
   id idMal episodes chapters } } }`;
+
+// What comes right before and after an anime, and what the user has of it
+const ANILIST_PARTS = `query ($id: Int) { Media(id: $id) { relations { edges { relationType node {
+  id idMal type episodes mediaListEntry { ${ANILIST_ENTRY_FIELDS} } } } } } }`;
 
 // retry: worth trying again later (no connection, AniList busy or down, login expired)
 class AniListError extends Error {
@@ -296,12 +300,19 @@ class AniListClient {
     return body.data;
   }
 
-  // How alike two names are (0..1). strict: they must also be the same part of the series. Names
-  // without Latin letters have to be equal: MAL's comparison would see only their numbers
-  alike(a, b, strict = false) {
+  // The same name, whatever the spaces, capitals and punctuation
+  sameName(a, b) {
     const plain = (s) => String(s || '').normalize('NFKC').toLowerCase().replace(/[\s\p{P}]/gu, '');
+    return !!plain(a) && plain(a) === plain(b);
+  }
+
+  // How alike two names are (0..1). strict: they must also be the same part of the series. Names in
+  // other letters have to be equal: MAL's comparison would see only the numbers and Latin letters in
+  // them ("SSS급 자살헌터" was the same as every other "SSS级…")
+  alike(a, b, strict = false) {
     const latin = (s) => malClient._tokens(s).some(t => /[a-z]/.test(t));
-    if (!latin(a) || !latin(b)) return plain(a) && plain(a) === plain(b) ? 1 : 0;
+    const other = (s) => /\p{L}/u.test(String(s || '').replace(/\p{Script=Latin}/gu, ''));
+    if (!latin(a) || !latin(b) || (other(a) && other(b))) return this.sameName(a, b) ? 1 : 0;
     if (!strict) return malClient._similarity(a, b);
     return seriesPart(a) === seriesPart(b) ? malClient._similarity(malClient.normalizeTitle(a), malClient.normalizeTitle(b)) : 0;
   }
@@ -309,7 +320,8 @@ class AniListClient {
   async _searchByName(kind, title) {
     const key = `${ANILIST_SEARCH_PREFIX}${kind}:${title.toLowerCase().trim()}`;
     const hit = await this._get(key);
-    if (hit && Date.now() - hit.cachedAt < ANILIST_SEARCH_TTL_MS) return hit.found;
+    // (native: not in what versions before 1.9.9 remembered)
+    if (hit && Date.now() - hit.cachedAt < ANILIST_SEARCH_TTL_MS && hit.found.every(m => m.native !== undefined)) return hit.found;
     const { Page } = await this._request(ANILIST_SEARCH, { search: title, type: kind === 'manga' ? 'MANGA' : 'ANIME' }, await this._token());
     const found = (Page?.media || []).filter(m => m && !['NOVEL', 'MUSIC'].includes(m.format)).map(m => ({
       id: m.id,
@@ -317,6 +329,9 @@ class AniListClient {
       title: m.title?.english || m.title?.romaji || m.title?.native || title,
       names: [m.title?.english, m.title?.romaji, m.title?.native].filter(Boolean),
       otherNames: (m.synonyms || []).filter(Boolean),
+      english: !!m.title?.english,
+      native: m.title?.native || '',
+      readers: m.popularity || 0,
       total: (kind === 'manga' ? m.chapters : m.episodes) || 0,
       seconds: (m.duration || 0) * 60, // of one episode
       single: m.format === 'MOVIE' || m.episodes === 1,
@@ -337,22 +352,32 @@ class AniListClient {
   //   mainOnly  it must be the title's own name, not one of its other names
   //   linked    also titles with a MAL ID (malId). Without it only those MyAnimeList may not have
   //   out       not something that is still to come
+  // Of two manga with the same name, one with a MAL ID and one without, it is the one more people read.
   // Throws when AniList can't be asked (that isn't the same as "not there").
   async findByName(kind, title, n, { seconds = 0, mainOnly = false, linked = false, out = false } = {}) {
     const auth = await this._get(ANILIST_AUTH_KEY);
     const wanted = kind === 'anime' ? malClient.normalizeTitle(title) : title;
     if (!wanted || !auth?.token || auth.expired) return null;
 
-    const strict = kind === 'anime' || linked;
-    const best = (names) => Math.max(0, ...names.map(name => this.alike(wanted, name, strict)));
-    const fits = (await this._searchByName(kind, wanted))
+    const manga = kind === 'manga';
+    const rate = (m) => {
+      const best = (names) => Math.max(0, ...names.map(name => this.alike(wanted, name, !manga || !!m.malId)));
+      const own = best(m.names);
+      const any = Math.max(own, best(m.otherNames));
+      // Without an English name, one of the others is what it is called in English: "My Daughter's Friend"
+      // for "Musume no Tomodachi". It must not lose to another manga only because that one is named so
+      return { ...m, main: manga && m.malId && !m.english ? any : own, any };
+    };
+    const [first, second] = (await this._searchByName(kind, wanted))
       .filter(m => (linked || !m.malId) && !(m.total > 0 && n > m.total) && !(out && m.comingUp) && fitsLength(seconds, m.seconds))
-      .map(m => ({ ...m, main: best(m.names), any: Math.max(best(m.names), best(m.otherNames)) }))
+      .map(rate)
       .filter(m => (mainOnly ? m.main : m.any) >= ANILIST_SEARCH_MIN_SCORE)
-      .sort((a, b) => b.main - a.main || b.any - a.any);
-    if (!fits.length || (fits[1] && fits[1].main === fits[0].main && fits[1].any === fits[0].any)) return null;
-    const { id, malId, title: name, total, seconds: length, single, after, year, image } = fits[0];
-    return { id, malId, title: name, total, seconds: length, single, after, year, image };
+      .sort((a, b) => b.main - a.main || b.any - a.any || (manga ? b.readers - a.readers : 0));
+    if (!first) return null;
+    if (second?.main === first.main && second.any === first.any &&
+        !(manga && !first.malId !== !second.malId && first.readers > second.readers)) return null;
+    const { id, malId, title: name, names, native, total, seconds: length, single, after, year, image } = first;
+    return { id, malId, title: name, names, native, total, seconds: length, single, after, year, image };
   }
 
   // Can this AniList title (from findByName) be the MAL title with the same name? Year, count and
@@ -372,11 +397,36 @@ class AniListClient {
       throw new AniListError(`Could not look this ${kind} up on MyAnimeList`, { retry: true });
     });
     if (/novel|music/.test(info.mediaType)) return null;
-    for (const name of new Set((info.names || []).slice(0, 2))) {
+    // (a manga's original name is the same on both, however its title was translated)
+    for (const name of new Set([...(info.names || []).slice(0, 2), ...(info.original ? [info.original] : [])])) {
       const m = await this.findByName(kind, name, n, { mainOnly: true });
       if (m && this.sameTitle(kind, info, m)) return m.id;
     }
     return null;
+  }
+
+  // This entry (without a MAL ID) is that MAL title. Not if AniList has another one with the ID: a change
+  // of the MAL title belongs there
+  link(kind, malId, id) {
+    return this._enqueue(async () => {
+      if ((await this._get(ANILIST_LINKS_KEY[kind]))?.[malId]) return;
+      try {
+        await this._readById(kind, malId);
+      } catch (err) {
+        if (!err.notFound) throw err;
+        await this._setLink(kind, malId, id);
+      }
+    });
+  }
+
+  // The anime right before and after this one: [{ id, malId, total, entry }]. Some have two parts here that
+  // are one entry on MAL
+  async parts(id) {
+    const { Media } = await this._request(ANILIST_PARTS, { id }, await this._token());
+    const near = (type) => (Media?.relations?.edges || [])
+      .filter(e => e?.relationType === type && e.node?.type === 'ANIME' && e.node.episodes > 0)
+      .map(({ node }) => ({ id: node.id, malId: node.idMal || null, total: node.episodes, entry: node.mediaListEntry || null }));
+    return { before: near('PREQUEL'), after: near('SEQUEL') };
   }
 
   async _setLink(kind, malId, id) {
@@ -457,7 +507,16 @@ class AniListClient {
         total: (kind === 'manga' ? media.chapters : media.episodes) || 0,
         score: score || 0,
         updatedAt: (updatedAt || 0) * 1000,
-        entry: { status, progress: progress || 0, score: score || 0, repeat: repeat || 0, startedAt, completedAt }
+        entry: { status, progress: progress || 0, score: score || 0, repeat: repeat || 0, startedAt, completedAt },
+        // To find one without a MAL ID on MyAnimeList (findOnMal)
+        about: {
+          names: [media.title?.english, media.title?.romaji, media.title?.native].filter(Boolean),
+          native: media.title?.native || '',
+          year: media.startDate?.year || null,
+          seconds: (media.duration || 0) * 60,
+          novel: media.format === 'NOVEL',
+          music: media.format === 'MUSIC'
+        }
       });
     }
     return [...byId.values()];
@@ -537,6 +596,7 @@ class AniListClient {
       if (['progress', 'count', 'status'].includes(job.type)) {
         for (const k of ['startedOn', 'finishedOn']) if (!next[k] && old?.[k]) next[k] = old[k];
       }
+      if (auto && old?.repeatOver) next.repeatOver = true;
       // Written down first: the browser may stop the background at any moment
       pending[key] = { job: next, at: Date.now() };
       await chrome.storage.local.set({ [ANILIST_PENDING_KEY]: pending });
@@ -619,7 +679,16 @@ class AniListClient {
       case 'progress': {
         const status = wanted || (total > 0 && n >= total ? 'COMPLETED' : 'CURRENT');
         const at = entry && !job.exact ? entry.progress : -1;
-        if (entry && !job.exact && ['COMPLETED', 'REPEATING'].includes(entry.status)) return { already: true };
+        // Finished there: that stays, but one beyond its count is a new episode / chapter and still goes in
+        // (with a known total there is none). A rewatch is left alone, until a new one ends it (endRepeat)
+        if (entry && !job.exact && ['COMPLETED', 'REPEATING'].includes(entry.status)) {
+          const again = entry.status === 'REPEATING';
+          if (again && job.repeatOver) await this._save(mediaId, { status: 'COMPLETED', progress: Math.max(n, at), repeat: entry.repeat || 0 });
+          else if (at >= n) return { already: true };
+          else if (again) return { already: true, stays: kind === 'manga' ? `at chapter ${at}, because you are rereading it there` : `at episode ${at}, because you are rewatching it there` };
+          else await this._save(mediaId, { progress: n });
+          return {};
+        }
         // The count is there already. MAL's status can still be another one (on hold here, but being
         // watched again); without one, or when MAL's last episode isn't AniList's, leave it
         if (at >= n && (!wanted || (at > n && status === 'COMPLETED'))) return { already: true };
