@@ -28,6 +28,7 @@ Your login tokens, settings, current session, recent syncs, saved title matches 
 
 ## Your choices
 
+- **Pause tracking** with the label at the top of the popup. Nothing is then saved to your lists by itself. The title of what you watch or read is still looked up, so that the popup can show it.
 - **Disconnect** an account in the popup to delete its login token from your browser. You can also remove AniSync's access in your MyAnimeList or AniList account settings.
 - **Remove a site** you enabled at any time, in AniSync or in your browser's extension settings.
 - **Uninstall AniSync** to delete what it stored on your device. Entries already saved to MyAnimeList or AniList stay there until you remove them.

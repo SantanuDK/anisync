@@ -13,6 +13,7 @@
 - **⚡ Embedded Players**: Follows videos inside player iframes on the sites you enabled, via cross-frame messages.
 - **📊 Popup**:
   - Live episode progress bar and a **Force Sync Now** button.
+  - **Pause tracking**: press the green **Tracking Active** label at the top. It turns into an amber **Tracking Paused**, and nothing is saved by itself until you press it again. See [Pausing](#-pausing).
   - Change your MyAnimeList status (Watching, Completed, On-Hold, Dropped, Plan to Watch) or remove the title from your list, right from the Current Session card.
   - The card shows where the title is: **MAL** and **AniList** labels (click one to open its page there). If AniList has another episode or status than MyAnimeList, the label says which, for example **AniList: EP 5**; **AniList: not added** means it isn't on your AniList list yet.
   - **Copy a title's name** with the small button next to it in My List.
@@ -98,6 +99,13 @@ On manga readers you enable, AniSync tracks chapters:
 5. **Wrong match?** The popup shows which MAL entry was matched; **Wrong match?** lets you paste the correct MAL link, and that title then always uses it (works for anime too).
 
 Turn it off with **Settings (⚙) → Track Manga**.
+
+## ⏸ Pausing
+
+Press **Tracking Active** at the top of the popup to pause, and **Tracking Paused** to go on. It stays paused until you press it again, also after closing the browser; the AniSync icon shows a small **II** meanwhile.
+
+- While paused, no episode or chapter is saved by itself, on MyAnimeList or AniList. What you change yourself still works: **Force Sync Now**, − / +, the status, My List and copying your lists.
+- What you watch or read while paused isn't added afterwards either. If you turn tracking on again in the middle of an episode, it counts once 20 more seconds have played; a chapter counts when you read on to its end.
 
 ## 🎯 How Detection Works
 

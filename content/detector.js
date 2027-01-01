@@ -66,6 +66,16 @@
     return id;
   }
 
+  // Tracking paused in the popup: the page is still followed (the popup shows what is on), but what is
+  // played or read meanwhile doesn't count. The background refuses to save too, whatever a page says.
+  let paused = false;
+  const onPause = []; // called when it changes
+  function setPaused(now) {
+    if (now === paused) return;
+    paused = now;
+    for (const fn of onPause) fn();
+  }
+
   let activeVideo = null;
   let detachVideo = null;
   let customRules = [];
@@ -412,6 +422,12 @@
     // been played for a little while on this page.
     let trackedEpisode = null; // the episode lastProgress / played belong to
     let played = 0;            // seconds of normal playback seen for it
+    let held = false;          // tracking was paused during it: it counts again after MIN_PLAYED_SECONDS more
+    onPause.push(() => {
+      played = 0;
+      held = true;
+      retryAt = 0;
+    });
     let oldVideo = null;       // { episode, currentTime, duration, at, since }: the previous episode's video
 
     function startEpisode(meta) {
@@ -431,6 +447,7 @@
       trackedEpisode = meta.episode;
       lastProgress = null;
       played = 0;
+      held = false;
     }
 
     // Does this report come from the previous episode's video, still running?
@@ -510,6 +527,8 @@
         const step = currentTime - lastProgress.currentTime;
         if (!isFinished && step > 0 && step <= 10) played += step;
       }
+      if (paused) played = 0;
+      else if (played >= MIN_PLAYED_SECONDS) held = false;
       lastProgress = progress;
       lastProgressAt = now;
       if (!meta) return;
@@ -551,12 +570,13 @@
             // Lets the background apply the "moved on to the next episode" rule.
             // null while the plan is loading: "don't know yet", not "not eligible"
             eligible: planState === 'pending' ? null : eligible,
+            held: paused || held,
             site: window.location.hostname
           }
         }).catch(() => {});
       }
 
-      if (syncState !== 'idle' || now < retryAt) return;
+      if (paused || syncState !== 'idle' || now < retryAt) return;
       if (planState === 'pending') return; // decide once the plan arrives
       if (!eligible) return;
       // Only after this episode has really been played here for a bit
@@ -990,6 +1010,17 @@
     let visit = newVisit();
     let metaPage = '';
 
+    // While tracking is paused: what was read so far doesn't count, only what comes after this place
+    function startOver() {
+      activeSeconds = 0;
+      scrolled = 0;
+      passedBefore = false;
+      shownPages = new Set();
+      seen = Object.assign(newSeen(seen.area), { start: Math.max(0, seen.from || 0) });
+      retryAt = 0;
+    }
+    onPause.push(startOver);
+
     function newVisit() {
       return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     }
@@ -1194,7 +1225,7 @@
           reason: planState === 'ready' && !plan.eligible ? plan.reason || null : null,
           progress: maxProgress,
           activeSeconds,
-          readThrough,
+          readThrough: readThrough && !paused,
           visit,
           pagesShown: shownPages.size,
           // null = not known (yet): the background checks it itself when it matters
@@ -1205,7 +1236,7 @@
     }
 
     function maybeSync(progress) {
-      if (syncState !== 'idle' || Date.now() < retryAt) return;
+      if (paused || syncState !== 'idle' || Date.now() < retryAt) return;
       if (planState !== 'ready' || !plan.eligible) return;
       // Reached the end of a scrolling chapter after actually reading it
       // (a few very long images are a chapter too)
@@ -1253,6 +1284,7 @@
       // The lookup failed (MyAnimeList or the background didn't answer): ask again
       if (planState === 'unavailable' && Date.now() - planAskedAt > PLAN_RETRY_MS) requestPlan();
       const progress = sample();
+      if (paused) startOver();
       sendStatus();
       maybeSync(progress);
     }, 1000);
@@ -1285,6 +1317,9 @@
   }
 
   if (isTopFrame) {
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.settings) setPaused(changes.settings.newValue?.paused === true);
+    });
     // Sites the user enabled themselves live in sync storage (follows their browser account)
     const userSitesPromise = chrome.storage.sync
       ? chrome.storage.sync.get('user_sites').then(r => r.user_sites).catch(() => [])
@@ -1295,6 +1330,7 @@
       userSitesPromise
     ]).then(([{ supported_domains, supported_manga_domains, dynamic_site_rules, settings }, user_sites]) => {
       if (Array.isArray(dynamic_site_rules)) customRules = dynamic_site_rules;
+      setPaused(settings?.paused === true);
       const host = window.location.hostname;
       // Sites the user enabled get both modes: each only acts on its own kind of page
       // (a video for anime, a chapter number for manga)

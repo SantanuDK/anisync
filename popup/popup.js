@@ -77,6 +77,42 @@ document.addEventListener('DOMContentLoaded', async () => {
   let copySeen = null; // ...the result on screen, not shown again the next time
   let malCopy = null;  // ...and AniList's titles to MyAnimeList (storage 'mal_copy')
 
+  // ---------- Pausing ----------
+  // The label at the top says if AniSync is tracking, and a click on it pauses that or goes on. It's a
+  // setting: it stays until it is changed back, and the background and every open page follow it.
+  let paused = false;
+  let pauseChanged = false; // ...since this page opened: an answer that was asked for earlier can be too old
+  const noPlaybackHint = document.getElementById('no-playback-hint');
+  const HOW_TO_START = noPlaybackHint.textContent;
+  const PAUSED_NOTE = 'Tracking is paused, so nothing is saved by itself. Press “Tracking Paused” at the top to go on.';
+
+  function renderPill() {
+    const on = malConnected === true;
+    statusPill.className = `status-pill ${!on ? 'offline' : paused ? 'paused' : 'online'}`;
+    statusText.textContent = !on ? 'Disconnected' : paused ? 'Tracking Paused' : 'Tracking Active';
+    statusPill.title = !on ? '' : paused ? 'Nothing is saved by itself. Click to track again' : 'Click to pause tracking';
+    statusPill.disabled = !on;
+  }
+
+  function setPaused(now) {
+    pauseChanged = true;
+    paused = now;
+    renderPill();
+    if (malConnected) updateSessionUI();
+  }
+
+  statusPill.addEventListener('click', async () => {
+    const wanted = !paused;
+    setPaused(wanted);
+    if (!(await saveSetting('paused', wanted)) && paused === wanted) setPaused(!wanted);
+  });
+
+  // (changed in another window or tab of AniSync)
+  chrome.storage.onChanged.addListener((changes, area) => {
+    const s = area === 'local' && changes.settings;
+    if (s && (s.oldValue?.paused === true) !== (s.newValue?.paused === true)) setPaused(s.newValue?.paused === true);
+  });
+
   // ---------- No answer ----------
   // When the background doesn't answer (it isn't running, or nothing comes back), the page says so on
   // top. It must never look like "logged out", or like a list that is still loading.
@@ -166,26 +202,24 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function renderLoggedOut(settings = null) {
-    statusPill.className = 'status-pill offline';
-    statusText.textContent = 'Disconnected';
     viewLoggedOut.classList.remove('hidden');
     viewLoggedIn.classList.add('hidden');
     btnMyList.classList.add('hidden');
     if (document.body.classList.contains('mylist-open')) showPage('main');
     malConnected = false;
+    renderPill();
     renderAccounts();
     applySettings(settings);
   }
 
   function renderLoggedIn(profile, playback, reading, recentSyncs, settings) {
-    statusPill.className = 'status-pill online';
-    statusText.textContent = 'Tracking Active';
-
     viewLoggedOut.classList.add('hidden');
     viewLoggedIn.classList.remove('hidden');
     btnMyList.classList.remove('hidden');
 
     malConnected = true;
+    if (settings && !pauseChanged) paused = settings.paused === true;
+    renderPill();
     renderAccounts();
 
     // Profile
@@ -271,6 +305,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     currentSession = session;
 
     if (!session) {
+      noPlaybackHint.textContent = paused ? PAUSED_NOTE : HOW_TO_START;
       noPlayback.classList.remove('hidden');
       activePlayback.classList.add('hidden');
       renderListStatus();
@@ -296,7 +331,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     const sv = session.kind === 'anime' ? session.shortVersion : null;
     let note = '';
     const ls = listState && listState.key === sessionKey(session) ? listState : null;
-    if (ls?.removed || (session.aniListRemoved && !ls?.onList)) {
+    if (paused) {
+      note = PAUSED_NOTE;
+    } else if (ls?.removed || (session.aniListRemoved && !ls?.onList)) {
       note = `Removed from your list: AniSync won't add it back this session. Pick a status to add it again.`;
     } else if (session.reason) {
       note = `Not syncing: ${session.reason}.`;
@@ -2354,12 +2391,18 @@ document.addEventListener('DOMContentLoaded', async () => {
   ];
 
   // One after the other: two quick clicks would both read the old settings, and one would be lost
+  // (false: it couldn't be saved)
   let settingsSaved = Promise.resolve();
   function saveSetting(key, value) {
     settingsSaved = settingsSaved.then(async () => {
       const { settings = {} } = await chrome.storage.local.get('settings');
       await chrome.storage.local.set({ settings: { ...settings, [key]: value } });
-    }).catch((err) => console.warn('Could not save the setting:', err.message));
+      return true;
+    }).catch((err) => {
+      console.warn('Could not save the setting:', err.message);
+      return false;
+    });
+    return settingsSaved;
   }
   for (const [id, key] of SWITCHES) document.getElementById(id).addEventListener('change', (e) => saveSetting(key, e.target.checked));
 

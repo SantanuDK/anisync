@@ -20,6 +20,7 @@ Key Features:
 - Smart Sync Threshold: Updates your list only when you've actually watched the episode.
 - No Account Server or Database: Your data stays client-side in your browser using official MyAnimeList OAuth 2.0 PKCE.
 - Live Status Popup: See the currently playing episode and real-time watch percentage at a glance.
+- Pause Any Time: One click on "Tracking Active" and nothing is saved until you turn it on again.
 - AniList Too (Optional): Connect AniList and every change is repeated there. Copy the list you already have from one site to the other; MyAnimeList stays the main list.
 - Start and Finish Dates: Filled in when you watch episode 1 and the last one; dates you already have are never changed.
 - Manga Chapters: Tracked on reader sites you enable.

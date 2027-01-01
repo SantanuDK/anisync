@@ -154,7 +154,9 @@ const DEFAULT_SETTINGS = {
   // On by default: episodes the site shortened (e.g. adult scenes cut) still count
   syncShortVersions: true,
   // On by default: today's date on first / last episodes AniSync saw being watched
-  fillDates: true
+  fillDates: true,
+  // The label at the top of the popup: nothing is saved by itself until it's on again
+  paused: false
 };
 
 // ---------- Supported site list ----------
@@ -306,6 +308,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
     userSitesCache = null;
     syncUserSiteScripts();
   }
+  const s = area === 'local' && changes.settings;
+  if (s && (s.oldValue?.paused === true) !== (s.newValue?.paused === true)) showRestBadge();
 });
 
 if (chrome.permissions?.onAdded) {
@@ -422,6 +426,7 @@ chrome.runtime.onInstalled.addListener(async (details) => {
   aniListClient.retryPending();
   aniListClient.runCopy();
   malCopy.run();
+  showRestBadge();
   await loadSiteList();
   await syncUserSiteScripts();
 });
@@ -432,11 +437,12 @@ chrome.runtime.onStartup.addListener(() => {
   aniListClient.retryPending();
   aniListClient.runCopy();
   malCopy.run();
+  showRestBadge();
 });
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === 'CLEAR_BADGE') {
-    chrome.action.setBadgeText({ text: '' });
+    showRestBadge();
   } else if (alarm.name === ANILIST_RETRY_ALARM) {
     aniListClient.retryPending();
   } else if (alarm.name === ANILIST_COPY_ALARM) {
@@ -456,6 +462,16 @@ async function flashBadge(text, color = '#10B981') {
     await chrome.action.setBadgeBackgroundColor({ color });
     await chrome.action.setBadgeText({ text });
     chrome.alarms.create('CLEAR_BADGE', { delayInMinutes: 0.5 });
+  } catch (_) {}
+}
+
+// What the icon shows when there is nothing new: "II" while tracking is paused, so that it isn't forgotten
+async function showRestBadge() {
+  try {
+    const { mal_tokens, settings } = await chrome.storage.local.get(['mal_tokens', 'settings']);
+    const paused = !!mal_tokens && settings?.paused === true;
+    if (paused) await chrome.action.setBadgeBackgroundColor({ color: '#F59E0B' });
+    await chrome.action.setBadgeText({ text: paused ? 'II' : '' });
   } catch (_) {}
 }
 
@@ -775,7 +791,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           await chrome.storage.local.remove(['mal_tokens', 'mal_user_profile', 'current_playback', 'current_reading']);
           await aniListClient.forgetCopy(); // it was this account's list
           await malCopy.forget();
-          await chrome.action.setBadgeText({ text: '' });
+          await showRestBadge();
           sendResponse({ success: true });
           break;
         }
@@ -934,11 +950,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         case 'UPDATE_PLAYBACK_STATUS': {
-          const { animeTitle, episodeNumber, malId, malTitle, matchedMalId, aniList, aniListPart: part, percentage, currentTime, duration, site, eligible, reason, shortVersion } = message.data;
-          const { current_playback: prev } = await chrome.storage.local.get('current_playback');
+          const { animeTitle, episodeNumber, malId, malTitle, matchedMalId, aniList, aniListPart: part, percentage, currentTime, duration, site, eligible, reason, shortVersion, held } = message.data;
+          const { current_playback: prev, settings } = await chrome.storage.local.get(['current_playback', 'settings']);
 
           const sameShow = !!prev && normTitle(prev.animeTitle) === normTitle(animeTitle);
           const sameEpisode = sameShow && Number(prev.episodeNumber) === Number(episodeNumber);
+          // What is played while tracking is paused (held: and right after that) doesn't count as watched
+          const notCounted = held === true || settings?.paused === true;
           // Only AniList has it: { id, title } there. (Kept while the detector re-checks, like the MAL entry)
           const onAniList = aniList?.id > 0 ? { id: Number(aniList.id), title: String(aniList.title || '') }
             : (eligible == null && sameShow && prev.aniList) || null;
@@ -960,7 +978,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               aniListRemoved: !!onAniList && await isRemovedEntry('anime', `al${onAniList.id}`),
               percentage,
               // Furthest point reached in this episode (survives seeking back)
-              maxPercentage: Math.max(percentage || 0, sameEpisode ? (prev.maxPercentage || prev.percentage || 0) : 0),
+              maxPercentage: notCounted ? 0 : Math.max(percentage || 0, sameEpisode ? (prev.maxPercentage ?? prev.percentage ?? 0) : 0),
               currentTime,
               duration,
               // Latest verdict wins; null = the detector is still re-checking, so keep this
@@ -983,7 +1001,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           if (sameShow && !sameEpisode &&
               Number(episodeNumber) === Number(prev.episodeNumber) + 1 &&
               prev.eligible &&
-              (prev.maxPercentage || prev.percentage || 0) >= NEXT_EPISODE_MIN_PERCENT &&
+              (prev.maxPercentage ?? prev.percentage ?? 0) >= NEXT_EPISODE_MIN_PERCENT &&
               Date.now() - (prev.updatedAt || 0) < NEXT_EPISODE_WINDOW_MS) {
             handleSyncEpisode(prev.animeTitle, prev.episodeNumber, prev.malId, { seconds: prev.duration }).catch((err) => {
               console.warn('[AniSync] Next-episode sync failed:', err.message);
@@ -1615,6 +1633,7 @@ async function doSyncEpisode(animeTitle, episodeNumber, malId = null, { seconds 
 
   const { settings } = await chrome.storage.local.get('settings');
   const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  if (s.paused && !force) return { success: false, error: 'Tracking is paused' };
 
   const syncLockKey = `${ANIME_MARKER_PREFIX}${animeTitle.toLowerCase().trim()}`;
   const marker = (await chrome.storage.local.get(syncLockKey))[syncLockKey];
@@ -1845,7 +1864,7 @@ async function saveReadingStatus(data) {
   const { mangaTitle, chapterNumber, malId, malTitle, progress, activeSeconds, readThrough, visit, pagesShown, site, eligible, aniList, reason } = data;
   const chapter = Number(chapterNumber);
   if (!mangaTitle || !(chapter >= 0)) return;
-  const { current_reading: prev } = await chrome.storage.local.get('current_reading');
+  const { current_reading: prev, settings } = await chrome.storage.local.get(['current_reading', 'settings']);
 
   const sameManga = !!prev && normTitle(prev.mangaTitle) === normTitle(mangaTitle);
   const sameChapter = sameManga && Number(prev.chapterNumber) === chapter;
@@ -1853,11 +1872,12 @@ async function saveReadingStatus(data) {
   // Some readers load a new web page for every comic page, and each one starts counting at
   // zero: add this visit to the earlier ones of the same chapter
   const recent = sameChapter && Date.now() - (prev.updatedAt || 0) < NEXT_CHAPTER_WINDOW_MS;
-  const earlier = !recent ? { seconds: 0, pages: 0 }
+  const notCounted = settings?.paused === true; // what is read while tracking is paused isn't
+  const earlier = !recent || notCounted ? { seconds: 0, pages: 0 }
     : prev.visit === visit ? (prev.earlier || { seconds: 0, pages: 0 })
     : { seconds: prev.activeSeconds || 0, pages: prev.pagesShown || 0 };
-  const seconds = earlier.seconds + (activeSeconds || 0);
-  const pages = earlier.pages + (pagesShown || 0);
+  const seconds = notCounted ? 0 : earlier.seconds + (activeSeconds || 0);
+  const pages = notCounted ? 0 : earlier.pages + (pagesShown || 0);
   const keep = sameChapter && eligible == null;
 
   await chrome.storage.local.set({
@@ -1877,8 +1897,8 @@ async function saveReadingStatus(data) {
       pagesShown: pages,
       visit: visit || null,
       earlier,
-      readThrough: !!readThrough || (sameChapter && !!prev.readThrough) ||
-        (pages >= FAST_READ_PAGES && seconds >= FAST_READ_SECONDS),
+      readThrough: !notCounted && (!!readThrough || (sameChapter && !!prev.readThrough) ||
+        (pages >= FAST_READ_PAGES && seconds >= FAST_READ_SECONDS)),
       eligible: eligible == null ? null : !!eligible, // null = not known yet
       site,
       updatedAt: Date.now()
@@ -1922,6 +1942,7 @@ async function doSyncChapter(mangaTitle, chapterNumber, malId = null, force = fa
 
   const { settings } = await chrome.storage.local.get('settings');
   const s = { ...DEFAULT_SETTINGS, ...(settings || {}) };
+  if (s.paused && !force) return { success: false, error: 'Tracking is paused' };
   if (s.trackManga === false) return { success: false, error: 'Manga tracking is turned off' };
 
   const ch = Math.floor(Number(chapterNumber));
